@@ -50,7 +50,8 @@ class OrchestratorAgent:
         user_message: str, 
         session_id: str = "", 
         history: Optional[List[Dict[str, Any]]] = None,
-        language: str = "en"
+        language: str = "en",
+        category_hint: Optional[str] = None,
     ) -> Dict[str, Any]:
         case_id = session_id or f"OV-{uuid.uuid4().hex[:8].upper()}"
         trace_id = f"tr-{uuid.uuid4().hex[:10]}"
@@ -97,6 +98,8 @@ class OrchestratorAgent:
         t0_offset = round((t_step - pipeline_start) * 1000.0, 2)
         intake_result = IntakeAgent.analyze(redacted_message, history=history)
         new_category = intake_result["category"]
+        if category_hint and category_hint in IntakeAgent.CATEGORIES:
+            new_category = category_hint
         new_facts = intake_result["facts"]
         spans.append({
             "step": "3. Intake & Fact Extraction",

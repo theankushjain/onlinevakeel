@@ -552,6 +552,22 @@ Language Preference: {language}
             )
 
         if category == "property_rera":
+            q_low = (user_query or "").lower()
+            is_resale_due_diligence = any(
+                w in q_low for w in ("second hand", "resale", "buy", "purchase", "cross verify", "documents", "title", "year old")
+            ) and "delay" not in q_low
+            if is_resale_due_diligence:
+                return cls._compose(
+                    "Before buying a resale / second-hand flat, you should conduct a complete **legal title & encumbrance due diligence** under the Transfer of Property Act, 1882 and Registration Act, 1908.",
+                    [
+                        "**Chain of Title & Mother Deed:** Verify the original Mother Deed and every prior registered Sale Deed up to the current seller (ideally a 30-year title trace) to confirm clear, marketable ownership.",
+                        "**Encumbrance Certificate (EC):** Obtain a fresh EC (Form 15) from the local Sub-Registrar's office covering at least 15–30 years to ensure there are no pending mortgages, bank liens, or court attachments.",
+                        "**Khata / A-Khata, Tax & Approvals:** Verify A-Khata (in Bengaluru/BBMP), latest paid property tax receipts, Sanctioned Building Plan, and Occupancy Certificate (OC) / Completion Certificate (CC).",
+                        "**Loan Closure & Society NOC:** If the seller had a home loan, demand the original **Loan Closure Letter + Registered Release/Reconveyance Deed** and a **No-Objection Certificate (NOC)** / No-Dues letter from the apartment association.",
+                    ],
+                    "Have a local property advocate review the Mother Deed, Sale Deeds, EC, and Khata before paying any token/advance amount.",
+                    prefix,
+                )
             return cls._compose(
                 f"Under Section 18 of the RERA Act, 2016 the delay gives you a choice, and "
                 f"{amount} is recoverable either way.",

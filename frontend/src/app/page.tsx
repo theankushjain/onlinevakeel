@@ -73,13 +73,13 @@ const QUICK_PROMPTS = [
 
 /* UI hint only: the backend Intake agent does the real classification. */
 const CATEGORIES = [
-  { key: "cheque",   label: "Cheque bounce",       law: "NI Act §138",       re: /cheque|check bounce|dishonou?r|चेक/i },
-  { key: "rera",     label: "Property / RERA",     law: "RERA Act §18",      re: /builder|possession|handover|rera|flat|बिल्डर|फ्लैट|कब्ज़ा/i },
-  { key: "consumer", label: "Consumer dispute",    law: "Consumer Act §35",  re: /refund|defective|damaged|warranty|e-?commerce|consumer|रिफंड/i },
-  { key: "cyber",    label: "Cyber fraud",         law: "BNS §318",          re: /scam|fraud|upi|phishing|cheated|defrauded|ठगी|धोखा/i },
-  { key: "labour",   label: "Employment / labour", law: "Labour Codes",      re: /terminat|fired|salary|employer|dues|नौकरी|वेतन/i },
-  { key: "rti",      label: "RTI",                 law: "RTI Act §6",        re: /\brti\b|right to information|सूचना का अधिकार/i },
-  { key: "bail",     label: "Criminal / bail",     law: "BNSS",              re: /\bbail\b|arrest|\bfir\b|जमानत|गिरफ्तार/i },
+  { key: "cheque",   backendCategory: "cheque_bounce",     label: "Cheque bounce",       law: "NI Act §138",       re: /cheque|check bounce|bounced check|dishonou?r|चेक/i },
+  { key: "rera",     backendCategory: "property_rera",     label: "Property / RERA",     law: "RERA Act §18",      re: /builder|possession|handover|rera|flat|property|बिल्डर|फ्लैट|कब्ज़ा/i },
+  { key: "consumer", backendCategory: "consumer_dispute",  label: "Consumer dispute",    law: "Consumer Act §35",  re: /refund|defective|damaged|warranty|e-?commerce|consumer|रिफंड/i },
+  { key: "cyber",    backendCategory: "cyber_fraud",       label: "Cyber fraud",         law: "BNS §318",          re: /scam|fraud|upi|phishing|cheated|defrauded|ठगी|धोखा/i },
+  { key: "labour",   backendCategory: "employment_labour", label: "Employment / labour", law: "Labour Codes",      re: /terminat|fired|salary|employer|dues|नौकरी|वेतन/i },
+  { key: "rti",      backendCategory: "rti_public",        label: "RTI",                 law: "RTI Act §6",        re: /\brti\b|right to information|सूचना का अधिकार/i },
+  { key: "bail",     backendCategory: "criminal_bail",     label: "Criminal / bail",     law: "BNSS",              re: /\bbail\b|arrest|\bfir\b|जमानत|गिरफ्तार/i },
 ];
 
 const ACTS = [
@@ -255,7 +255,9 @@ export default function LandingPage() {
     cancelFill();
     recRef.current?.stop();
     setGoing(true);
-    router.push(`/consult?q=${encodeURIComponent(q)}${lang === "hi" ? "&lang=hi" : ""}`);
+    const matchedCat = q.length >= 12 ? CATEGORIES.find((c) => c.re.test(q)) : null;
+    const catParam = matchedCat ? `&cat=${encodeURIComponent(matchedCat.backendCategory)}` : "";
+    router.push(`/consult?q=${encodeURIComponent(q)}${lang === "hi" ? "&lang=hi" : ""}${catParam}`);
   };
 
   const toggleVoice = () => {

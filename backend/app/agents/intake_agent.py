@@ -10,11 +10,11 @@ class IntakeAgent:
     """
 
     CATEGORIES = {
-        "cheque_bounce": ["cheque", "check", "bounce", "dishonour", "memo", "funds insufficient", "sign mismatch", "bounced"],
+        "cheque_bounce": ["cheque", "check bounce", "bounced check", "dishonour", "bank return memo", "funds insufficient", "sign mismatch", "bounced"],
         "consumer_dispute": ["consumer", "defective", "refund", "warranty", "flipkart", "amazon", "service deficiency", "damaged product", "seller"],
-        "property_rera": ["rera", "builder", "flat", "possession", "apartment", "society", "allottee", "registry", "delay in possession"],
+        "property_rera": ["rera", "builder", "flat", "property", "apartment", "possession", "society", "allottee", "registry", "sale deed", "title deed", "encumbrance", "delay in possession"],
         "cyber_fraud": ["cyber", "otp", "phishing", "scam", "upi", "hacked", "fraud transaction", "credit card fraud"],
-        "employment_labour": ["salary unpaid", "terminated", "pf", "gratuity", "employer", "workplace", "severance"],
+        "employment_labour": ["salary unpaid", "salary", "terminated", "pf", "gratuity", "employer", "workplace", "severance"],
         "criminal_bail": ["bail", "police", "fir", "arrest", "custody", "warrant", "bns"],
         "rti_public": ["rti", "right to information", "government tender", "public authority", "sarkari"]
     }
@@ -45,7 +45,10 @@ class IntakeAgent:
 
         # Bengaluru & Karnataka
         "bangalore": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Bengaluru"},
+        "banglore": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Bengaluru"},
         "bengaluru": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Bengaluru"},
+        "mahadevapura": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Mahadevapura"},
+        "mahadevpura": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Mahadevapura"},
         "blr": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Bengaluru"},
         "mayo hall": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Mayo Hall / MG Road"},
         "mayohall": {"district": "Bengaluru Urban", "city": "Bengaluru", "state": "Karnataka", "court": "City Civil Court (Mayohall / Mayo Hall)", "locality": "Mayo Hall / MG Road"},
@@ -111,10 +114,17 @@ class IntakeAgent:
         if any(nt in text_lower for nt in nuisance_terms) and not any(ft in text_lower for ft in financial_cyber_terms):
             return "general_civil"
 
+        best_cat = "general_civil"
+        best_score = 0
         for cat, keywords in cls.CATEGORIES.items():
-            if any(kw in text_lower for kw in keywords):
-                return cat
-        return "general_civil"
+            score = 0
+            for kw in keywords:
+                if re.search(rf"\b{re.escape(kw)}\b", text_lower):
+                    score += 2 if " " in kw else 1
+            if score > best_score:
+                best_score = score
+                best_cat = cat
+        return best_cat
 
     @classmethod
     def extract_facts(cls, text: str, history: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:

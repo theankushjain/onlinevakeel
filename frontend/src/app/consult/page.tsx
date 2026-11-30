@@ -482,7 +482,7 @@ function ConsultDesk() {
   };
 
   /* Send message */
-  const sendMessage = useCallback(async (textOverride?: string) => {
+  const sendMessage = useCallback(async (textOverride?: string, categoryHint?: string) => {
     const text = (textOverride || inputText).trim();
     if (!text || submitting) return;
 
@@ -506,7 +506,7 @@ function ConsultDesk() {
       const res = await fetch(`${BACKEND}/api/consult`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, session_id: caseId, language, history }),
+        body: JSON.stringify({ message: text, session_id: caseId, language, history, category_hint: categoryHint }),
       });
 
       if (!res.ok) throw new Error("API error");
@@ -670,10 +670,11 @@ function ConsultDesk() {
   useEffect(() => {
     if (autoSentRef.current) return;
     const q = searchParams.get("q");
+    const catHint = searchParams.get("cat") || undefined;
     if (q && q.trim()) {
       autoSentRef.current = true;
       // Small delay so the welcome message renders first
-      setTimeout(() => sendMessage(q.trim()), 300);
+      setTimeout(() => sendMessage(q.trim(), catHint), 300);
     }
   }, [searchParams, sendMessage]);
 

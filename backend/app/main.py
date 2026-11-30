@@ -61,6 +61,7 @@ class ConsultRequest(BaseModel):
     session_id: Optional[str] = None
     language: Optional[str] = "en"
     history: Optional[List[Dict[str, Any]]] = None
+    category_hint: Optional[str] = None
 
 class DraftRequest(BaseModel):
     category: str
@@ -186,7 +187,8 @@ def consult_legal_agent(req: ConsultRequest):
         user_message=req.message,
         session_id=req.session_id or "",
         history=req.history,
-        language=req.language or "en"
+        language=req.language or "en",
+        category_hint=req.category_hint,
     )
     return response
 
