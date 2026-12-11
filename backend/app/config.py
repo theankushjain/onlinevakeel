@@ -51,7 +51,7 @@ class Settings:
     #   QWEN_FALLBACK_MODEL=qwen/qwen3-8b
     # Leave QWEN_FALLBACK_API_KEY unset to disable the fallback entirely.
     QWEN_FALLBACK_BASE_URL: str = os.getenv("QWEN_FALLBACK_BASE_URL", "https://openrouter.ai/api/v1").strip()
-    QWEN_FALLBACK_MODEL: str = os.getenv("QWEN_FALLBACK_MODEL", "qwen/qwen3-8b").strip()
+    QWEN_FALLBACK_MODEL: str = os.getenv("QWEN_FALLBACK_MODEL", "qwen/qwen3-32b").strip()
     QWEN_FALLBACK_API_KEY: str = os.getenv("QWEN_FALLBACK_API_KEY", "").strip()
     QWEN_CA_CERT_PATH: str = str(
         (Path(__file__).resolve().parent.parent / os.getenv("QWEN_CA_CERT_PATH", "certs/vm07-ca.crt"))

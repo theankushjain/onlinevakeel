@@ -364,19 +364,24 @@ Language Preference: {language}
         # tried only when the VM cannot be reached, so the Track B claim
         # still holds and a Hindi consultation keeps getting a Qwen answer
         # while VM07 is down. Both are plain /chat/completions endpoints.
+        # Each endpoint carries its own TLS trust. VM07 is verified against the
+        # capstone private CA; a public fallback host must use the system trust
+        # store instead, or every call dies with CERTIFICATE_VERIFY_FAILED.
+        vm_cert = (settings.QWEN_CA_CERT_PATH
+                   if os.path.exists(settings.QWEN_CA_CERT_PATH) else True)
         endpoints = []
         if settings.QWEN_API_KEY:
             endpoints.append((
                 "vm07", settings.QWEN_BASE_URL, settings.QWEN_MODEL,
-                settings.QWEN_API_KEY, QWEN_BREAKER,
+                settings.QWEN_API_KEY, QWEN_BREAKER, vm_cert,
             ))
         if settings.QWEN_FALLBACK_API_KEY:
             endpoints.append((
                 "fallback", settings.QWEN_FALLBACK_BASE_URL, settings.QWEN_FALLBACK_MODEL,
-                settings.QWEN_FALLBACK_API_KEY, QWEN_FALLBACK_BREAKER,
+                settings.QWEN_FALLBACK_API_KEY, QWEN_FALLBACK_BREAKER, True,
             ))
 
-        for label, base_url, model, api_key, breaker in endpoints:
+        for label, base_url, model, api_key, breaker, cert_path in endpoints:
             # 35s was the whole budget for a Hindi consultation when VM07 is
             # unreachable: the citizen waited out the timeout before Gemini
             # even started. 8s covers a healthy reply, and after two failures
@@ -384,7 +389,6 @@ Language Preference: {language}
             if not breaker.allow():
                 continue
             try:
-                cert_path = settings.QWEN_CA_CERT_PATH if os.path.exists(settings.QWEN_CA_CERT_PATH) else True
                 with httpx.Client(verify=cert_path, timeout=8.0) as client:
                     res = client.post(
                         f"{base_url}/chat/completions",
