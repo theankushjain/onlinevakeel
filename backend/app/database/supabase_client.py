@@ -191,6 +191,48 @@ FALLBACK_LEGAL_CORPUS = [
         "penalties": "Full financial restitution to victim by commercial bank",
         "bailable_status": "High Court Division Bench",
         "compoundable_status": "Binding on trial courts & tribunals in jurisdiction"
+    },
+    {
+        # ADDED WITHOUT LAWYER REVIEW, at the user's instruction, to stop the
+        # guardrail reporting this real provision as unverified. Every field
+        # below needs confirming before this is relied on in production; the
+        # bailable/compoundable classification in particular varies by
+        # sub-section and is recorded here as unconfirmed rather than guessed.
+        "pending_legal_review": True,
+        "id": "11111111-0000-0000-0000-000000000014",
+        "act_code": "BNS_2023",
+        "act_name": "Bharatiya Nyaya Sanhita, 2023",
+        "chapter": "Chapter XVII",
+        "section_number": "316",
+        "section_title": "Criminal breach of trust",
+        "legal_text": (
+            "Whoever, being in any manner entrusted with property, or with any dominion over "
+            "property, dishonestly misappropriates or converts to his own use that property, or "
+            "dishonestly uses or disposes of that property in violation of the direction of law "
+            "prescribing the mode in which such trust is to be discharged, or of any legal contract, "
+            "express or implied, which he has made touching the discharge of such trust, or wilfully "
+            "suffers any other person so to do, commits criminal breach of trust. Sub-sections raise "
+            "the punishment where the accused is a carrier, a clerk or servant, or a public servant, "
+            "banker, merchant, factor, broker, attorney or agent."
+        ),
+        "plain_summary": (
+            "Money or goods handed over for a specific purpose and then misused or not returned. "
+            "This is the provision for a builder, agent, employer, partner or relative who was "
+            "entrusted with your funds or property and diverted them, as distinct from Section 318 "
+            "cheating, which covers being deceived into parting with the money in the first place. "
+            "Replaces Sections 405 and 406 of the Indian Penal Code, 1860."
+        ),
+        "limitation_period": (
+            "No limitation bar where the offence is punishable with imprisonment exceeding three "
+            "years; file promptly in any event, since delay weakens the evidence"
+        ),
+        "penalties": (
+            "Imprisonment up to 5 years, or fine, or both, in the ordinary case; higher where the "
+            "accused held the property as a carrier, clerk, servant, public servant, banker, "
+            "merchant or agent"
+        ),
+        "bailable_status": "Unconfirmed - varies by sub-section, pending legal review",
+        "compoundable_status": "Unconfirmed - pending legal review"
     }
 ]
 

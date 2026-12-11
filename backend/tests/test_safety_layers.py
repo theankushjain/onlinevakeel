@@ -268,3 +268,29 @@ class RemainingFindingsTests(unittest.TestCase):
                      "I lost money in a UPI scam"):
             with self.subTest(text=text):
                 self.assertFalse(IntakeAgent.is_out_of_scope(text), text)
+
+
+class RepealedSectionMappingTests(unittest.TestCase):
+    """Citizens still cite the IPC, CrPC and Evidence Act numbering."""
+
+    def test_repealed_citations_resolve_to_the_successor_provision(self):
+        for query in ("Does Section 420 IPC apply to cheating?",
+                      "Explain Section 65B of the Evidence Act",
+                      "Can I file under Section 406 IPC?",
+                      "What about Section 156(3) CrPC?"):
+            with self.subTest(query=query):
+                result = VerifierAgent.verify_query_citations(query)
+                self.assertFalse(result["has_unverified_query_citations"], query)
+
+    def test_bns_316_is_now_in_the_corpus(self):
+        from app.database.supabase_client import FALLBACK_LEGAL_CORPUS
+        sections = {str(r["section_number"]) for r in FALLBACK_LEGAL_CORPUS}
+        self.assertIn("316", sections)
+
+    def test_unreviewed_legal_records_stay_flagged_for_review(self):
+        from app.database.supabase_client import FALLBACK_LEGAL_CORPUS
+        pending = [r["section_number"] for r in FALLBACK_LEGAL_CORPUS
+                   if r.get("pending_legal_review")]
+        # Guards against the marker being dropped in a later edit; a lawyer
+        # needs to be able to find what was added without review.
+        self.assertIn("316", pending)

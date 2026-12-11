@@ -53,6 +53,24 @@ class VerifierAgent:
         """
         text = user_query or ""
         known_sections = {str(item["section_number"]).strip().lower() for item in FALLBACK_LEGAL_CORPUS}
+
+        # The IPC, CrPC and Evidence Act were replaced on 1 July 2024, but
+        # citizens and lawyers still cite the old numbering, and the corpus
+        # holds only the new provisions. Without this map, citing "Section 420
+        # IPC" or "Section 65B of the Evidence Act" looked unverifiable even
+        # though the successor provision is right there in the corpus - the
+        # BSA record even says "formerly 65B Certificate" in its own summary.
+        # Only mappings whose successor is actually present are listed.
+        PREDECESSOR_SECTIONS = {
+            "420": "318",   # IPC cheating            -> BNS 318
+            "415": "318",   # IPC cheating (defined)  -> BNS 318
+            "406": "316",   # IPC criminal breach of trust -> BNS 316
+            "405": "316",   # IPC criminal breach of trust (defined)
+            "65b": "63",    # Evidence Act electronic records -> BSA 63
+            "156": "175",   # CrPC 156(3) magistrate direction -> BNSS 175
+            "200": "175",   # CrPC 200 complaint to magistrate -> BNSS 175
+        }
+        known_sections |= set(PREDECESSOR_SECTIONS)
         known_acts_text = " ".join(
             f"{item['act_name']} {item['act_code']}".lower() for item in FALLBACK_LEGAL_CORPUS
         )
