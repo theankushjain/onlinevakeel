@@ -196,7 +196,7 @@ Draft the complete, professional Legal Notice text now with proper numbered para
             "generationConfig": {
                 "temperature": 0.2,
                 "maxOutputTokens": 1400,
-                "thinkingConfig": {"thinkingBudget": 256}
+                "thinkingConfig": {"thinkingBudget": 0}
             }
         }
         payload_standard = {

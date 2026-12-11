@@ -5,9 +5,13 @@ import re
 import time
 import httpx
 from typing import Dict, Any, List, Optional
+from app.circuit_breaker import CircuitBreaker
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+QWEN_BREAKER = CircuitBreaker("Qwen3-8B endpoint (vm07)", cooldown_s=180.0)
+
 
 class ConversationalAgent:
     """
@@ -237,11 +241,15 @@ Language Preference: {language}
             ],
             "generationConfig": {
                 "temperature": 0.3,
-                # Thinking tokens are drawn from maxOutputTokens, so this ceiling
-                # has to leave room for both. Dropping it to 400 while keeping a
-                # 256-token budget starves the answer down to a dozen words.
+                # Thinking tokens are drawn from maxOutputTokens, and the
+                # budget is only a hint: with 128 the model regularly thought
+                # past it, hit the ceiling and the answer was discarded as
+                # truncated, so the citizen got the template instead. These
+                # answers are short and formulaic, so thinking is switched off
+                # rather than rationed. Models that reject thinkingConfig
+                # return 400 and the standard payload below is used.
                 "maxOutputTokens": 900,
-                "thinkingConfig": {"thinkingBudget": 128}
+                "thinkingConfig": {"thinkingBudget": 0}
             }
         }
 
@@ -281,7 +289,11 @@ Language Preference: {language}
                                 logger.warning(
                                     f"Gemini {model_name} hit the output cap; discarding the partial answer."
                                 )
-                                break
+                                # Try this model once more without the thinking
+                                # config before giving up on it. Breaking out
+                                # here abandoned a working model over one
+                                # truncated reply.
+                                continue
                             if text and len(text.strip()) > 30:
                                 cls._note_engine(f"Google {model_name}")
                                 return text.strip()
@@ -351,9 +363,15 @@ Language Preference: {language}
 
         messages.append({"role": "user", "content": user_content})
 
+        # 35s was the whole budget for a Hindi consultation when VM07 is
+        # unreachable: the citizen waited out the timeout before Gemini even
+        # started. 8s covers a healthy vLLM reply, and after two failures the
+        # breaker skips the endpoint for three minutes.
+        if not QWEN_BREAKER.allow():
+            return None
         try:
             cert_path = settings.QWEN_CA_CERT_PATH if os.path.exists(settings.QWEN_CA_CERT_PATH) else True
-            with httpx.Client(verify=cert_path, timeout=35.0) as client:
+            with httpx.Client(verify=cert_path, timeout=8.0) as client:
                 res = client.post(
                     f"{settings.QWEN_BASE_URL}/chat/completions",
                     headers={
@@ -376,13 +394,19 @@ Language Preference: {language}
                     if choices and len(choices) > 0:
                         content = choices[0].get("message", {}).get("content", "").strip()
                         if content:
+                            QWEN_BREAKER.record_success()
                             logger.info("Qwen3-8B successfully synthesized citizen legal counsel response.")
                             return content
                 elif res.status_code == 429:
+                    # Busy is not down: the single-slot vLLM returns this under
+                    # load, and tripping the breaker on it would take a healthy
+                    # endpoint out of service for three minutes.
                     logger.warning("Qwen3-8B busy (active request limit 1). Falling back to secondary engine.")
                 else:
+                    QWEN_BREAKER.record_failure()
                     logger.warning(f"Qwen API returned HTTP {res.status_code}: {res.text[:120]}")
         except Exception as e:
+            QWEN_BREAKER.record_failure()
             logger.warning(f"Qwen API call encountered error (falling back to secondary): {e}")
 
         return None

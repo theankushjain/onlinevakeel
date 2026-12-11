@@ -3,6 +3,7 @@ import os
 import httpx
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+from app.circuit_breaker import CircuitBreaker
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -462,6 +463,9 @@ FALLBACK_ADVOCATES = [
     }
 ]
 
+EMBEDDING_BREAKER = CircuitBreaker("BGE embedding endpoint (vm02)")
+
+
 class DatabaseClient:
     def __init__(self):
         self.client = None
@@ -559,9 +563,15 @@ class DatabaseClient:
         """
         if not settings.EMBEDDING_API_KEY:
             return None
+        # A 6s connect timeout on every request is how an unreachable VM02
+        # came to cost more than either model call. 1.5s is ample for a
+        # healthy BGE endpoint on the capstone network, and after two
+        # failures the breaker skips the call entirely for two minutes.
+        if not EMBEDDING_BREAKER.allow():
+            return None
         try:
             cert_path = settings.EMBEDDING_CA_CERT_PATH if os.path.exists(settings.EMBEDDING_CA_CERT_PATH) else True
-            with httpx.Client(verify=cert_path, timeout=6.0) as client:
+            with httpx.Client(verify=cert_path, timeout=1.5) as client:
                 res = client.post(
                     f"{settings.EMBEDDING_BASE_URL}/embeddings",
                     headers={"Authorization": f"Bearer {settings.EMBEDDING_API_KEY}"},
@@ -570,8 +580,11 @@ class DatabaseClient:
                 if res.status_code == 200:
                     data = res.json()
                     if "data" in data and len(data["data"]) > 0:
+                        EMBEDDING_BREAKER.record_success()
                         return data["data"][0]["embedding"]
+                EMBEDDING_BREAKER.record_failure()
         except Exception as e:
+            EMBEDDING_BREAKER.record_failure()
             logger.debug(f"BGE embedding call failed: {e}")
         return None
 
