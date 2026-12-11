@@ -80,16 +80,14 @@ class VerifierAgent:
         # Match explicit "<Name> Act[,] <Year>"
         act_matches = re.findall(r"\b([A-Z][A-Za-z\s]{2,45}?\bAct(?:\s*,?\s*\d{4})?)\b", text)
 
-        # A section absent from this 13-record corpus is NOT evidence that the
-        # section is fictional - the corpus covers a handful of provisions, not
-        # the statute book. Flagging on absence alone told citizens that real
-        # provisions (316 BNS, 420 IPC, 65B Evidence Act) were invented, which
-        # is both wrong and damaging to trust. So absence now yields no claim
-        # either way, and only positive evidence of invention is flagged:
-        # a number beyond any Indian statute's range. The ceiling is the one
-        # this module's own comment already specified (">= 512 in BNS/IPC").
-        # Expanding the corpus so real provisions can be positively verified is
-        # a legal-content change and is left for review.
+        # A section absent from this corpus is NOT evidence that the section is
+        # fictional - the corpus covers a handful of provisions, not the statute
+        # book. Flagging on absence alone told citizens that real provisions
+        # (316 BNS, 420 IPC, 65B Evidence Act) were invented, which is both
+        # wrong and damaging to trust. So absence now yields no claim either
+        # way, and only positive evidence of invention is flagged: a number
+        # beyond any Indian statute's range. The ceiling is the one this
+        # module's own comment already specified (">= 512 in BNS/IPC").
         PLAUSIBLE_SECTION_CEILING = 512
 
         def section_is_implausible(raw: str) -> bool:

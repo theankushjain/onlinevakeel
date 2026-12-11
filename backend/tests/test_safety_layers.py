@@ -294,3 +294,42 @@ class RepealedSectionMappingTests(unittest.TestCase):
         # Guards against the marker being dropped in a later edit; a lawyer
         # needs to be able to find what was added without review.
         self.assertIn("316", pending)
+
+
+class ScopeGuardPrecisionTests(unittest.TestCase):
+    """The scope guard must not turn away a real grievance.
+
+    An earlier version matched bare content nouns - movie, song, recipe,
+    stock price - and rejected five of nine genuine complaints, because the
+    seven categories carry no keyword for intellectual property.
+    """
+
+    OUT_OF_SCOPE = (
+        "What is the weather in Delhi today?",
+        "Tell me a joke",
+        "What is the capital of India",
+        "cricket score yesterday",
+        "What time is it",
+        "Who is the prime minister of India",
+    )
+
+    IN_SCOPE = (
+        "Someone uploaded my song on YouTube without permission",
+        "A pirated copy of my movie is being sold",
+        "A company used my song in their advertisement",
+        "My recipe was copied by a restaurant chain",
+        "The stock price of the company I invested in was manipulated",
+        "I need my rent agreement translated for court",
+        "The cinema refused a refund for my movie tickets",
+        "Who won the case in my society dispute",
+    )
+
+    def test_small_talk_is_redirected(self):
+        for text in self.OUT_OF_SCOPE:
+            with self.subTest(text=text):
+                self.assertTrue(IntakeAgent.is_out_of_scope(text), text)
+
+    def test_real_grievances_are_never_redirected(self):
+        for text in self.IN_SCOPE:
+            with self.subTest(text=text):
+                self.assertFalse(IntakeAgent.is_out_of_scope(text), text)

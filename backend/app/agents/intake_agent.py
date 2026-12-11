@@ -123,17 +123,28 @@ class IntakeAgent:
     _DEVA_L = r"(?<![\w\u0900-\u097F])"
     _DEVA_R = r"(?![\w\u0900-\u097F])"
 
-    # Clearly non-legal asks. Matched on positive evidence, never on the mere
-    # absence of legal keywords, so an oddly worded real grievance is never
-    # turned away. "What is the weather in Delhi today?" used to be filed as a
-    # civil matter and answered with an invented New Delhi case.
+    # Clearly non-legal asks. "What is the weather in Delhi today?" used to be
+    # filed as a civil matter and answered with an invented New Delhi case.
+    #
+    # These are deliberately whole-phrase interrogatives, not content nouns. An
+    # earlier version matched bare "movie", "song", "recipe" and "stock price",
+    # which turned away five real grievances out of nine in testing - "someone
+    # uploaded my song on YouTube without permission" and "my recipe was copied
+    # by a restaurant chain" are copyright matters, and the seven categories
+    # carry no keyword for intellectual property, so nothing rescued them.
+    # Keep this list to phrasings that cannot plausibly open a complaint.
     OUT_OF_SCOPE_PATTERNS = (
-        r"\bweather\b", r"\btemperature\b", r"\bforecast\b", r"\braining\b",
-        r"\bcricket score\b", r"\bmatch score\b", r"\bwho won\b",
-        r"\brecipe\b", r"\bhow to cook\b", r"\bmovie\b", r"\bsong\b",
-        r"\btell me a joke\b", r"\bhoroscope\b", r"\bstock price\b",
-        r"\bwhat time is it\b", r"\bcapital of\b", r"\btranslate\b",
-        r"\bwho is the (?:president|prime minister)\b",
+        r"\b(?:what|hows?|what's)\s+(?:is\s+)?(?:the\s+)?weather\b",
+        r"\bweather\s+(?:forecast|report|today|tomorrow)\b",
+        r"\bwhat\s+(?:is\s+)?the\s+temperature\b",
+        r"\b(?:cricket|match|football)\s+score\b",
+        r"\btell me a joke\b",
+        r"\bwhat\s+time\s+is\s+it\b",
+        r"\bwhat\s+(?:is\s+)?the\s+capital\s+of\b",
+        r"\bwho\s+is\s+the\s+(?:president|prime minister)\b",
+        r"\bmy\s+horoscope\b",
+        r"\bhow\s+(?:do i|to)\s+cook\b",
+        r"\bsing\s+(?:me\s+)?a\s+song\b",
     )
 
     @classmethod

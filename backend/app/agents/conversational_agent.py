@@ -7,6 +7,7 @@ import httpx
 from typing import Dict, Any, List, Optional
 from app.circuit_breaker import CircuitBreaker
 from app.config import settings
+from app.agents.intake_agent import IntakeAgent
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,7 @@ class ConversationalAgent:
         # A plainly non-legal question gets a straight redirect rather than a
         # fabricated case. This ran before any model call, so it costs nothing
         # and cannot hallucinate.
-        from app.agents.intake_agent import IntakeAgent as _Intake
-        if _Intake.is_out_of_scope(user_query):
+        if IntakeAgent.is_out_of_scope(user_query):
             cls._note_engine("Scope Guard")
             if (language or "").startswith("hi"):
                 return ("मैं ऑनलाइन वकील हूँ और केवल कानूनी मामलों में मदद कर सकता हूँ, "
