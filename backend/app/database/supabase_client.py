@@ -463,6 +463,15 @@ FALLBACK_ADVOCATES = [
     }
 ]
 
+def _clamp_star(value, default: int = 5) -> int:
+    """A star rating is 1-5. Second line of defence behind the API model, so a
+    direct call into the store cannot skew an advocate's public average."""
+    try:
+        return max(1, min(5, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
 EMBEDDING_BREAKER = CircuitBreaker("BGE embedding endpoint (vm02)")
 
 
@@ -546,7 +555,7 @@ class DatabaseClient:
             "consult_fee": int(data.get("consult_fee", 1200)),
             "email": data.get("email", ""),
             "phone": data.get("phone", ""),
-            "password": data.get("password", ""),
+            "password_hash": data.get("password_hash", ""),
             "rating": 5.0,
             "reviews": 1,
             "verified": True,
@@ -709,13 +718,13 @@ class DatabaseClient:
             "id": rev_id,
             "advocate_id": advocate_id,
             "client_name": review_data.get("client_name", "Verified Client"),
-            "rating": int(review_data.get("rating", 5)),
+            "rating": _clamp_star(review_data.get("rating", 5)),
             "review_text": review_data.get("review_text", ""),
             "payment_id": review_data.get("payment_id", f"PAY-OV-{uuid.uuid4().hex[:8].upper()}"),
             "booking_id": review_data.get("booking_id", ""),
-            "knowledge_rating": int(review_data.get("knowledge_rating", 5)),
-            "responsiveness_rating": int(review_data.get("responsiveness_rating", 5)),
-            "value_rating": int(review_data.get("value_rating", 5)),
+            "knowledge_rating": _clamp_star(review_data.get("knowledge_rating", 5)),
+            "responsiveness_rating": _clamp_star(review_data.get("responsiveness_rating", 5)),
+            "value_rating": _clamp_star(review_data.get("value_rating", 5)),
             "verified_paid": True,
             "created_at": "Just now"
         }

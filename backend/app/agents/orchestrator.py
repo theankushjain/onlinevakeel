@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional
+from app.security import public_advocate
 from app.safety.pii_redactor import PIIRedactor
 from app.safety.urgency_triage import UrgencyTriage
 from app.agents.intake_agent import IntakeAgent
@@ -268,6 +269,8 @@ class OrchestratorAgent:
                 district_court=district_court
             )
             handoff_ms = _ms(t_handoff)
+            # No credential field travels out with a matched advocate either.
+            matched_advocates = [public_advocate(a) for a in matched_advocates]
             exact_location_matches = [a for a in matched_advocates if a.get("is_location_match")]
             location_matched_count = len(exact_location_matches) if exact_location_matches else (1 if (city or district_court) else len(matched_advocates))
 

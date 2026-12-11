@@ -1,9 +1,12 @@
+import os
+import hmac
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import uuid
 
+from app.security import hash_password, public_advocate, verify_password
 from app.config import settings
 from app.database.supabase_client import db, FALLBACK_LEGAL_CORPUS, FALLBACK_ADVOCATES
 from app.agents.orchestrator import OrchestratorAgent
@@ -90,14 +93,17 @@ class HandoffRequest(BaseModel):
     payment_method: Optional[str] = "UPI / SafePay Escrow (Simulated)"
 
 class AdvocateReviewRequest(BaseModel):
-    rating: int  # 1 to 5 stars
+    # Bounded at the edge. The field was a bare int and the store did
+    # int(...) on it with no range check, so a single posted rating of
+    # 100000 moved an advocate's public average from 4.9 to 704.2.
+    rating: int = Field(..., ge=1, le=5, description="1 to 5 stars")
     review_text: str
     client_name: Optional[str] = "Verified Client"
     booking_id: Optional[str] = None
     payment_id: Optional[str] = None
-    knowledge_rating: Optional[int] = 5
-    responsiveness_rating: Optional[int] = 5
-    value_rating: Optional[int] = 5
+    knowledge_rating: Optional[int] = Field(5, ge=1, le=5)
+    responsiveness_rating: Optional[int] = Field(5, ge=1, le=5)
+    value_rating: Optional[int] = Field(5, ge=1, le=5)
 
 class LeadActionRequest(BaseModel):
     action: str  # 'accept' or 'decline'
@@ -225,7 +231,9 @@ def get_advocates(
         q=q, 
         max_fee=max_fee
     )
-    return {"count": len(advocates), "advocates": advocates}
+    # public_advocate(): the listing was returning a registered advocate's
+    # password verbatim to anyone who called this endpoint.
+    return {"count": len(advocates), "advocates": [public_advocate(a) for a in advocates]}
 
 @app.post("/api/advocates/register")
 def register_advocate(req: AdvocateRegisterRequest):
@@ -240,11 +248,15 @@ def register_advocate(req: AdvocateRegisterRequest):
         if req.email and adv.get("email", "").strip().lower() == req.email.strip().lower():
             raise HTTPException(status_code=400, detail=f"An advocate account with email '{req.email}' already exists.")
 
-    new_adv = db.register_advocate(req.dict())
+    payload = req.dict()
+    # Hash before the record is ever stored; the plaintext stops here.
+    payload["password_hash"] = hash_password(payload.get("password") or "vakeel123")
+    payload.pop("password", None)
+    new_adv = db.register_advocate(payload)
     return {
         "success": True,
         "message": f"Advocate {new_adv['name']} verified and registered successfully with {new_adv['bar_council_id']}.",
-        "advocate": new_adv
+        "advocate": public_advocate(new_adv)
     }
 
 @app.post("/api/advocates/login")
@@ -255,6 +267,10 @@ def login_advocate(req: AdvocateLoginRequest):
     """
     ident = req.identifier.strip().lower()
     all_advocates = db.custom_advocates + FALLBACK_ADVOCATES
+    # The seeded demo advocates carry no stored credential. The portal's own
+    # "use demo login" button fills this in, and it is overridable so a
+    # deployment is not stuck with a published default.
+    demo_password = os.getenv("ADVOCATE_DEMO_PASSWORD", "vakeel123")
     
     # Pre-populate demo emails for fallback advocates if not present
     email_map = {
@@ -277,11 +293,16 @@ def login_advocate(req: AdvocateLoginRequest):
         adv_name = adv.get("name", "").lower()
         adv_id = adv.get("id", "").lower()
 
-        if (ident == adv_email.lower() or 
-            ident in adv_bar or 
-            ident == adv_name or 
-            ident in adv_name or
-            ident == adv_id):
+        # Exact matches only. "ident in adv_name" let the identifier "rajesh"
+        # sign in as Adv. Rajesh Sharma, and "ident in adv_bar" matched any
+        # fragment of a Bar Council number. The bar number is also accepted
+        # without its council suffix, since it is stored as
+        # "D/1420/2012 (Bar Council of Delhi)" but printed on the card as the
+        # number alone - still an exact match, just on the number.
+        adv_bar_number = adv_bar.split("(")[0].strip()
+        identifiers = {adv_email.lower(), adv_bar, adv_bar_number, adv_name, adv_id}
+        identifiers.discard("")
+        if ident in identifiers:
             matched_advocate = dict(adv)
             matched_advocate["email"] = adv_email
             break
@@ -292,11 +313,25 @@ def login_advocate(req: AdvocateLoginRequest):
             detail="No advocate profile found matching the provided Bar Council ID or Email. Please check or register as a new advocate."
         )
 
+    # The password was never checked: an empty one, a wrong one, or no
+    # password field at all all returned 200 with a token.
+    stored_hash = matched_advocate.get("password_hash")
+    supplied = (req.password or "").strip()
+    if stored_hash:
+        authenticated = verify_password(supplied, stored_hash)
+    else:
+        authenticated = hmac.compare_digest(supplied, demo_password)
+    if not authenticated:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect password for this advocate profile."
+        )
+
     return {
         "success": True,
         "message": f"Welcome back, {matched_advocate['name']}.",
         "token": f"adv_token_{matched_advocate['id']}",
-        "advocate": matched_advocate
+        "advocate": public_advocate(matched_advocate)
     }
 
 @app.post("/api/handoff")
