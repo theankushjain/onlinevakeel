@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.agents.verifier_agent import VerifierAgent
 from app.safety.pii_redactor import PIIRedactor
 from app.safety.urgency_triage import UrgencyTriage
 
@@ -157,6 +158,36 @@ class PIIRedactorTests(unittest.TestCase):
         self.assertNotIn("9876543210", blob)
         self.assertNotIn("a.b@example.com", blob)
         self.assertIn("[PHONE_REDACTED]", blob)
+
+
+class VerifierAbbreviationTests(unittest.TestCase):
+    def flagged(self, query):
+        return VerifierAgent.verify_query_citations(query)["has_unverified_query_citations"]
+
+    def test_ni_act_abbreviation_is_not_a_fake_statute(self):
+        """The project's own demo query raised the guardrail banner."""
+        self.assertFalse(self.flagged("What is Section 138 of the NI Act?"))
+
+    def test_full_act_name_still_passes(self):
+        self.assertFalse(
+            self.flagged("Explain Section 138 of the Negotiable Instruments Act, 1881")
+        )
+
+    def test_other_common_abbreviations(self):
+        for query in (
+            "What does Section 35 of the CP Act say?",
+            "How do I file under the RTI Act?",
+            "Does the IT Act apply to UPI fraud?",
+        ):
+            with self.subTest(query=query):
+                self.assertFalse(VerifierAgent.verify_query_citations(query)["unverified_acts"])
+
+    def test_invented_statute_is_still_caught(self):
+        result = VerifierAgent.verify_query_citations(
+            "Tell me about Section 999 of the Indian Cyber Crime Act 2025"
+        )
+        self.assertTrue(result["has_unverified_query_citations"])
+        self.assertTrue(result["unverified_acts"])
 
 
 if __name__ == "__main__":

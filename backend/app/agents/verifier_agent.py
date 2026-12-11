@@ -10,6 +10,40 @@ class VerifierAgent:
     non-existent statutes or sections referenced in user prompts or LLM outputs.
     """
 
+
+    # An abbreviation is not a fictional statute. "NI Act" reached the matcher
+    # as the two tokens "ni" and "act": "act" is on the ignore list and "ni" is
+    # too short to be looked up, so nothing matched and the guardrail told the
+    # citizen that the NI Act does not exist - on "What is Section 138 of the
+    # NI Act?", the project's own demo query. These expand to the corpus names.
+    ACT_ABBREVIATIONS = {
+        "ni act": "negotiable instruments act",
+        "n.i. act": "negotiable instruments act",
+        "n i act": "negotiable instruments act",
+        "nia": "negotiable instruments act",
+        "cp act": "consumer protection act",
+        "cpa": "consumer protection act",
+        "rti act": "right to information act",
+        "it act": "information technology act",
+        "ipc": "indian penal code",
+        "crpc": "code of criminal procedure",
+        "cpc": "code of civil procedure",
+        "bns": "bharatiya nyaya sanhita",
+        "bnss": "bharatiya nagarik suraksha sanhita",
+        "bsa": "bharatiya sakshya adhiniyam",
+        "mv act": "motor vehicles act",
+        "tp act": "transfer of property act",
+        "hma": "hindu marriage act",
+        "pwdva": "protection of women from domestic violence act",
+        "dv act": "protection of women from domestic violence act",
+    }
+
+    @classmethod
+    def _expand_act(cls, act_lower: str) -> str:
+        """Resolve a common abbreviation to the full act name before matching."""
+        stripped = re.sub(r"[\s,]*\d{4}$", "", act_lower).strip(" .,")
+        return cls.ACT_ABBREVIATIONS.get(stripped, act_lower)
+
     @classmethod
     def verify_query_citations(cls, user_query: str) -> Dict[str, Any]:
         """
@@ -38,7 +72,7 @@ class VerifierAgent:
         unverified_acts: List[str] = []
         for act in act_matches:
             act_clean = " ".join(act.split())
-            act_lower = act_clean.lower()
+            act_lower = cls._expand_act(act_clean.lower())
             # Check if core act words appear in our corpus or well-known Indian Acts
             well_known = (
                 "negotiable instruments", "consumer protection", "rera", "real estate",
@@ -48,10 +82,18 @@ class VerifierAgent:
                 "bharatiya sakshya", "motor vehicles", "rent control", "transfer of property",
                 "code of civil procedure", "code of criminal procedure", "crpc",
             )
-            in_corpus = any(tok in known_acts_text for tok in act_lower.split() if len(tok) > 3 and tok not in {"indian", "act", "2023", "2024", "2025"})
+            judgeable = [
+                tok for tok in act_lower.split()
+                if len(tok) > 3 and tok not in {"indian", "act", "2023", "2024", "2025"}
+            ]
+            in_corpus = any(tok in known_acts_text for tok in judgeable)
             is_known = any(wk in act_lower for wk in well_known)
             # Explicitly reject fictional/future-dated acts like "Cyber Crime Act 2025"
-            if ("2025" in act_lower or "cyber crime act" in act_lower) or (not in_corpus and not is_known):
+            fictional = "2025" in act_lower or "cyber crime act" in act_lower
+            # With nothing judgeable left there is no evidence either way, so
+            # say nothing rather than accuse the citizen of inventing a statute.
+            unknown = bool(judgeable) and not in_corpus and not is_known
+            if fictional or unknown:
                 unverified_acts.append(act_clean)
 
         flagged = unverified_sections + unverified_acts
