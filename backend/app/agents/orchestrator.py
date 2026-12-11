@@ -229,7 +229,9 @@ class OrchestratorAgent:
                 history=history,
                 remedies=remedies
             )
-            return res, off, _ms(t0)
+            # last_engine() is thread-local and these run on a pool, so read it
+            # here on the worker thread rather than in the span below.
+            return res, off, _ms(t0), DraftingAgent.last_engine()
 
         def _timed_guidance():
             t0 = time.perf_counter()
@@ -243,7 +245,7 @@ class OrchestratorAgent:
                 language=language,
                 history=history
             )
-            return res, off, _ms(t0)
+            return res, off, _ms(t0), ConversationalAgent.last_engine()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             draft_future = pool.submit(_timed_draft)
@@ -270,9 +272,9 @@ class OrchestratorAgent:
             location_matched_count = len(exact_location_matches) if exact_location_matches else (1 if (city or district_court) else len(matched_advocates))
 
             # Step 6 result: the synchronized legal notice draft
-            draft_result, draft_off, draft_ms = draft_future.result()
+            draft_result, draft_off, draft_ms, draft_engine = draft_future.result()
             # Step 8 result: the plain-language reply
-            guidance_text, guidance_off, guidance_ms = guidance_future.result()
+            guidance_text, guidance_off, guidance_ms, guidance_engine = guidance_future.result()
 
         # Hallucination Firewall: if the user asked to cite a non-existent statute/section,
         # prepend an explicit refusal and ensure no unrelated fallback precedent,
@@ -334,7 +336,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "6. Live Notice Drafter",
             "agent": "DraftingAgent",
-            "model_or_tool": DraftingAgent.last_engine(),
+            "model_or_tool": draft_engine,
             "start_ms": draft_off,
             "duration_ms": draft_ms,
             "status": "ok",
@@ -368,7 +370,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "8. Conversational Guidance",
             "agent": "ConversationalAgent",
-            "model_or_tool": ConversationalAgent.last_engine(),
+            "model_or_tool": guidance_engine,
             "start_ms": guidance_off,
             "duration_ms": guidance_ms,
             "status": "ok",
