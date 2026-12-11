@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 import httpx
 from datetime import datetime
@@ -16,6 +17,18 @@ class DraftingAgent:
 
     #: Total wall-clock budget for the Gemini drafting step, across every model tried.
     GEMINI_TOTAL_BUDGET_S = 18.0
+
+    # Which engine actually drafted the notice on this thread; the trace span
+    # used to say "Qwen/Qwen3-8B (vm07-ca.crt) / Template" whatever happened.
+    _engine_local = threading.local()
+
+    @classmethod
+    def _note_engine(cls, name: str) -> None:
+        cls._engine_local.name = name
+
+    @classmethod
+    def last_engine(cls) -> str:
+        return getattr(cls._engine_local, "name", "Deterministic Statutory Template")
 
     @classmethod
     def draft_document(
@@ -57,6 +70,7 @@ class DraftingAgent:
         has_consumer = any(w in full_context_lower for w in ["consumer", "defective", "warranty", "refund", "damaged", "replacement"])
 
         incorporated_facts = []
+        cls._note_engine("Deterministic Statutory Template")
         if facts.get("monetary_amount"):
             incorporated_facts.append(f"Disputed Amount: {facts['monetary_amount']}")
         if has_cash:
@@ -219,6 +233,7 @@ Draft the complete, professional Legal Notice text now with proper numbered para
                                 )
                                 break
                             if text and len(text.strip()) > 250:
+                                cls._note_engine(f"Google {model_name}")
                                 return text.strip()
                         elif resp.status_code == 400 and payload == payload_with_budget:
                             continue

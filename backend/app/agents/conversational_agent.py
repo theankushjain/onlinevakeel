@@ -1,4 +1,5 @@
 import logging
+import threading
 import os
 import re
 import time
@@ -30,6 +31,7 @@ class ConversationalAgent:
         history: Optional[List[Dict[str, Any]]] = None
     ) -> str:
         ans = None
+        cls._note_engine("Deterministic Statutory Template")
 
         # Check if query is in Hindi / Devanagari script
         is_hindi = (language or "").startswith("hi") or any('\u0900' <= char <= '\u097F' for char in user_query)
@@ -38,6 +40,8 @@ class ConversationalAgent:
         if is_hindi and settings.QWEN_API_KEY:
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
+                if ans:
+                    cls._note_engine(f"{settings.QWEN_MODEL} (vm07-ca.crt)")
             except Exception as e:
                 logger.debug(f"Qwen Hindi call failed: {e}")
 
@@ -54,6 +58,8 @@ class ConversationalAgent:
         if not ans and settings.QWEN_API_KEY:
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
+                if ans:
+                    cls._note_engine(f"{settings.QWEN_MODEL} (vm07-ca.crt, fallback)")
             except Exception as e:
                 logger.warning(f"Qwen API fallback failed: {e}")
 
@@ -277,6 +283,7 @@ Language Preference: {language}
                                 )
                                 break
                             if text and len(text.strip()) > 30:
+                                cls._note_engine(f"Google {model_name}")
                                 return text.strip()
                         elif resp.status_code == 400 and payload == payload_with_budget:
                             # Model might not support thinkingConfig, try standard payload
@@ -431,6 +438,20 @@ Language Preference: {language}
             "🚨 **If anyone is in immediate danger, call 112 now.** "
             "Free legal aid: NALSA **15100** · Women **1091** · Cyber fraud **1930**."
         )
+
+    # Which engine actually produced the last answer on this thread. The trace
+    # used to hard-code "Qwen/Qwen3-8B" on this span, so an answer written by
+    # Gemini - every English answer, and every answer at all while VM07 is
+    # unreachable - was shown to the panel as a Qwen answer.
+    _engine_local = threading.local()
+
+    @classmethod
+    def _note_engine(cls, name: str) -> None:
+        cls._engine_local.name = name
+
+    @classmethod
+    def last_engine(cls) -> str:
+        return getattr(cls._engine_local, "name", "Deterministic Statutory Template")
 
     @classmethod
     def _generate_layman_explanation(

@@ -334,7 +334,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "6. Live Notice Drafter",
             "agent": "DraftingAgent",
-            "model_or_tool": "Qwen/Qwen3-8B (vm07-ca.crt) / Template",
+            "model_or_tool": DraftingAgent.last_engine(),
             "start_ms": draft_off,
             "duration_ms": draft_ms,
             "status": "ok",
@@ -368,7 +368,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "8. Conversational Guidance",
             "agent": "ConversationalAgent",
-            "model_or_tool": "Qwen/Qwen3-8B (vm07-ca.crt)",
+            "model_or_tool": ConversationalAgent.last_engine(),
             "start_ms": guidance_off,
             "duration_ms": guidance_ms,
             "status": "ok",
