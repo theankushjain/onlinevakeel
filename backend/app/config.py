@@ -42,6 +42,17 @@ class Settings:
     QWEN_BASE_URL: str = os.getenv("QWEN_BASE_URL", "https://103.42.50.41:1031/v1").strip()
     QWEN_MODEL: str = os.getenv("QWEN_MODEL", "Qwen/Qwen3-8B").strip()
     QWEN_API_KEY: str = os.getenv("QWEN_API_KEY", "").strip()
+
+    # Optional OpenAI-compatible stand-in for VM07. The self-hosted endpoint
+    # above stays primary; this is tried only when it cannot be reached, so
+    # Hindi consultations still get a Qwen answer while the VM is down.
+    # Any OpenAI-compatible provider works, e.g.
+    #   QWEN_FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+    #   QWEN_FALLBACK_MODEL=qwen/qwen3-8b
+    # Leave QWEN_FALLBACK_API_KEY unset to disable the fallback entirely.
+    QWEN_FALLBACK_BASE_URL: str = os.getenv("QWEN_FALLBACK_BASE_URL", "https://openrouter.ai/api/v1").strip()
+    QWEN_FALLBACK_MODEL: str = os.getenv("QWEN_FALLBACK_MODEL", "qwen/qwen3-8b").strip()
+    QWEN_FALLBACK_API_KEY: str = os.getenv("QWEN_FALLBACK_API_KEY", "").strip()
     QWEN_CA_CERT_PATH: str = str(
         (Path(__file__).resolve().parent.parent / os.getenv("QWEN_CA_CERT_PATH", "certs/vm07-ca.crt"))
         if not os.path.isabs(os.getenv("QWEN_CA_CERT_PATH", "certs/vm07-ca.crt"))

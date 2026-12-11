@@ -11,6 +11,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 QWEN_BREAKER = CircuitBreaker("Qwen3-8B endpoint (vm07)", cooldown_s=180.0)
+QWEN_FALLBACK_BREAKER = CircuitBreaker("Qwen fallback endpoint", cooldown_s=180.0)
 
 
 class ConversationalAgent:
@@ -44,8 +45,6 @@ class ConversationalAgent:
         if is_hindi and settings.QWEN_API_KEY:
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
-                if ans:
-                    cls._note_engine(f"{settings.QWEN_MODEL} (vm07-ca.crt)")
             except Exception as e:
                 logger.debug(f"Qwen Hindi call failed: {e}")
 
@@ -62,8 +61,6 @@ class ConversationalAgent:
         if not ans and settings.QWEN_API_KEY:
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
-                if ans:
-                    cls._note_engine(f"{settings.QWEN_MODEL} (vm07-ca.crt, fallback)")
             except Exception as e:
                 logger.warning(f"Qwen API fallback failed: {e}")
 
@@ -323,7 +320,7 @@ Language Preference: {language}
         Executes inference via the Capstone Qwen3-8B model (IIT KGP cluster).
         Enforces token caps (max 600) and SSL CA certificate verification.
         """
-        if not settings.QWEN_API_KEY:
+        if not (settings.QWEN_API_KEY or settings.QWEN_FALLBACK_API_KEY):
             return None
 
         system_instruction = (
@@ -363,51 +360,72 @@ Language Preference: {language}
 
         messages.append({"role": "user", "content": user_content})
 
-        # 35s was the whole budget for a Hindi consultation when VM07 is
-        # unreachable: the citizen waited out the timeout before Gemini even
-        # started. 8s covers a healthy vLLM reply, and after two failures the
-        # breaker skips the endpoint for three minutes.
-        if not QWEN_BREAKER.allow():
-            return None
-        try:
-            cert_path = settings.QWEN_CA_CERT_PATH if os.path.exists(settings.QWEN_CA_CERT_PATH) else True
-            with httpx.Client(verify=cert_path, timeout=8.0) as client:
-                res = client.post(
-                    f"{settings.QWEN_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {settings.QWEN_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json={
-                        "model": settings.QWEN_MODEL,
+        # The self-hosted VM is primary. The OpenAI-compatible fallback is
+        # tried only when the VM cannot be reached, so the Track B claim
+        # still holds and a Hindi consultation keeps getting a Qwen answer
+        # while VM07 is down. Both are plain /chat/completions endpoints.
+        endpoints = []
+        if settings.QWEN_API_KEY:
+            endpoints.append((
+                "vm07", settings.QWEN_BASE_URL, settings.QWEN_MODEL,
+                settings.QWEN_API_KEY, QWEN_BREAKER,
+            ))
+        if settings.QWEN_FALLBACK_API_KEY:
+            endpoints.append((
+                "fallback", settings.QWEN_FALLBACK_BASE_URL, settings.QWEN_FALLBACK_MODEL,
+                settings.QWEN_FALLBACK_API_KEY, QWEN_FALLBACK_BREAKER,
+            ))
+
+        for label, base_url, model, api_key, breaker in endpoints:
+            # 35s was the whole budget for a Hindi consultation when VM07 is
+            # unreachable: the citizen waited out the timeout before Gemini
+            # even started. 8s covers a healthy reply, and after two failures
+            # the breaker skips the endpoint for three minutes.
+            if not breaker.allow():
+                continue
+            try:
+                cert_path = settings.QWEN_CA_CERT_PATH if os.path.exists(settings.QWEN_CA_CERT_PATH) else True
+                with httpx.Client(verify=cert_path, timeout=8.0) as client:
+                    res = client.post(
+                        f"{base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json"
+                        },
+                        json={
+                            "model": model,
                         "messages": messages,
-                        # 400 was being hit mid-sentence (finish_reason="length"),
-                        # so answers arrived truncated. With the length rule above
-                        # the model now stops on its own well inside this ceiling.
-                        "max_tokens": 320,
-                        "temperature": 0.35
-                    }
-                )
-                if res.status_code == 200:
-                    data = res.json()
-                    choices = data.get("choices", [])
-                    if choices and len(choices) > 0:
-                        content = choices[0].get("message", {}).get("content", "").strip()
-                        if content:
-                            QWEN_BREAKER.record_success()
-                            logger.info("Qwen3-8B successfully synthesized citizen legal counsel response.")
-                            return content
-                elif res.status_code == 429:
-                    # Busy is not down: the single-slot vLLM returns this under
-                    # load, and tripping the breaker on it would take a healthy
-                    # endpoint out of service for three minutes.
-                    logger.warning("Qwen3-8B busy (active request limit 1). Falling back to secondary engine.")
-                else:
-                    QWEN_BREAKER.record_failure()
-                    logger.warning(f"Qwen API returned HTTP {res.status_code}: {res.text[:120]}")
-        except Exception as e:
-            QWEN_BREAKER.record_failure()
-            logger.warning(f"Qwen API call encountered error (falling back to secondary): {e}")
+                            # 400 was being hit mid-sentence (finish_reason="length"),
+                            # so answers arrived truncated. With the length rule
+                            # above the model stops well inside this ceiling.
+                            "max_tokens": 320,
+                            "temperature": 0.35
+                        }
+                    )
+                    if res.status_code == 200:
+                        data = res.json()
+                        choices = data.get("choices", [])
+                        if choices and len(choices) > 0:
+                            content = choices[0].get("message", {}).get("content", "").strip()
+                            if content:
+                                breaker.record_success()
+                                cls._note_engine(
+                                    f"{model} (vm07-ca.crt)" if label == "vm07"
+                                    else f"{model} (fallback endpoint)"
+                                )
+                                logger.info("Qwen (%s) synthesized the citizen response.", label)
+                                return content
+                    elif res.status_code == 429:
+                        # Busy is not down: the single-slot vLLM returns this
+                        # under load, and tripping the breaker on it would take
+                        # a healthy endpoint out of service for three minutes.
+                        logger.warning("Qwen (%s) busy; trying the next engine.", label)
+                    else:
+                        breaker.record_failure()
+                        logger.warning(f"Qwen ({label}) returned HTTP {res.status_code}: {res.text[:120]}")
+            except Exception as e:
+                breaker.record_failure()
+                logger.warning(f"Qwen ({label}) call failed, trying the next engine: {e}")
 
         return None
 
