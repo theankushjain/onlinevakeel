@@ -186,8 +186,21 @@ def consult_legal_agent(req: ConsultRequest):
     Orchestrates PII redaction, urgency triage, intake, cited retrieval,
     citation verification, drafting, and advocate matching.
     """
-    if not req.message or len(req.message.strip()) < 3:
+    message = (req.message or "").strip()
+    if not message:
         raise HTTPException(status_code=400, detail="Please describe your legal issue with more detail.")
+
+    # A first message has to carry enough to open a case: a bare "cheque" used
+    # to produce a full statutory notice built entirely from defaults. A
+    # follow-up is exempt, because the case already has its context - "What
+    # happens next?" is a legitimate second turn.
+    is_follow_up = bool(req.history)
+    if not is_follow_up and (len(message.split()) < 3 or len(message) < 12):
+        raise HTTPException(
+            status_code=400,
+            detail=("Please describe your legal issue in a sentence or two - "
+                    "what happened, roughly when, and the amount or place involved."),
+        )
     
     response = OrchestratorAgent.process_consultation(
         user_message=req.message,

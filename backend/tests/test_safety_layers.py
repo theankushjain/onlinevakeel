@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.agents.verifier_agent import VerifierAgent
 from app.safety.pii_redactor import PIIRedactor
 from app.safety.urgency_triage import UrgencyTriage
+from app.agents.intake_agent import IntakeAgent
+from app.agents.orchestrator import OrchestratorAgent
 
 
 class UrgencyTriageTests(unittest.TestCase):
@@ -192,3 +194,77 @@ class VerifierAbbreviationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class RemainingFindingsTests(unittest.TestCase):
+    """Covers the tracker rows G2-G4, C2, C8, I3, M1 and P4."""
+
+    def test_real_sections_outside_the_corpus_are_not_called_fabricated(self):
+        for query in ("Is Section 316 BNS applicable to my case?",
+                      "Does Section 420 IPC apply to cheating?",
+                      "Explain Section 65B of the Evidence Act"):
+            with self.subTest(query=query):
+                result = VerifierAgent.verify_query_citations(query)
+                self.assertFalse(result["has_unverified_query_citations"], query)
+
+    def test_implausible_section_is_still_flagged(self):
+        result = VerifierAgent.verify_query_citations("Cite Section 999 against my neighbour")
+        self.assertIn("Section 999", result["unverified_sections"])
+
+    def test_fictional_act_is_still_flagged(self):
+        result = VerifierAgent.verify_query_citations(
+            "Cite Section 999 of the Indian Cyber Crime Act 2025")
+        self.assertTrue(result["has_unverified_query_citations"])
+
+    def test_hindi_cheque_query_is_classified_as_cheque_bounce(self):
+        self.assertEqual(
+            IntakeAgent.classify_category("मेरा 50,000 रुपये का चेक बाउंस हो गया है"),
+            "cheque_bounce")
+
+    def test_hindi_categories_do_not_disturb_english(self):
+        self.assertEqual(IntakeAgent.classify_category("My cheque bounced in Pune"), "cheque_bounce")
+        self.assertEqual(
+            IntakeAgent.classify_category("Builder delayed my flat possession in Noida"),
+            "property_rera")
+
+    def test_followup_does_not_outscore_the_established_matter(self):
+        scores = IntakeAgent.category_scores("The builder replied by email refusing a refund")
+        # A tie must not hand the case to consumer_dispute; the orchestrator
+        # keeps the established category unless the new one scores higher.
+        self.assertLessEqual(scores["consumer_dispute"], scores["property_rera"])
+
+    def test_correction_phrases_are_recognised(self):
+        self.assertTrue(OrchestratorAgent._is_correction("Actually the amount was Rs. 1,00,000"))
+        self.assertTrue(OrchestratorAgent._is_correction("Sorry, I meant Rs 50,000"))
+        self.assertFalse(OrchestratorAgent._is_correction("I also paid Rs 100 for stamp paper"))
+
+    def test_self_declared_name_and_address_are_masked(self):
+        cleaned, found = PIIRedactor.redact(
+            "I am Ramesh Gupta of Sector 21 Noida, owner Suresh Kumar owes me Rs 2 lakh")
+        self.assertIn("[NAME_REDACTED]", cleaned)
+        self.assertIn("[ADDRESS_REDACTED]", cleaned)
+        self.assertNotIn("Ramesh", cleaned)
+        self.assertNotIn("Suresh", cleaned)
+        # The city survives, because the district-court mapping needs it.
+        self.assertIn("Noida", cleaned)
+
+    def test_places_and_ordinary_words_are_not_masked_as_names(self):
+        for text in ("I am Delhi based and very worried",
+                     "I am writing about my cheque",
+                     "I am from Mumbai and need help",
+                     "I am Noida resident, builder delayed possession"):
+            with self.subTest(text=text):
+                cleaned, found = PIIRedactor.redact(text)
+                self.assertEqual(found["name"], [], text)
+                self.assertEqual(cleaned, text, text)
+
+    def test_non_legal_question_is_out_of_scope(self):
+        self.assertTrue(IntakeAgent.is_out_of_scope("What is the weather in Delhi today?"))
+
+    def test_legal_questions_are_never_out_of_scope(self):
+        for text in ("My cheque bounced in Delhi",
+                     "My neighbour plays loud music at night",
+                     "The police arrested my brother",
+                     "I lost money in a UPI scam"):
+            with self.subTest(text=text):
+                self.assertFalse(IntakeAgent.is_out_of_scope(text), text)

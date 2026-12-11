@@ -31,6 +31,63 @@ class PIIRedactor:
         re.UNICODE,
     )
 
+    # "I am ..." and party labels, which bare capitalisation alone cannot
+    # separate from "I am Delhi based". These fire only when the captured
+    # words survive the place-and-word stoplist in _looks_like_name.
+    WEAK_NAME_PATTERN = re.compile(
+        r'\b(?i:i am|this is|i, |mr\.?|mrs\.?|ms\.?|shri|smt\.?|owner|landlord|tenant|'
+        r'builder|employer|accused|complainant|opponent|borrower|lender)\s+'
+        r'((?:[A-Z][a-z]+)(?:\s+[A-Z][a-z]+){0,2})',
+        re.UNICODE,
+    )
+
+    # Street-level identifiers. The city name is deliberately NOT masked: the
+    # district-court mapping downstream needs it, and a city is not by itself
+    # identifying. "Sector 21 Noida" masks to "[ADDRESS_REDACTED] Noida".
+    ADDRESS_PATTERN = re.compile(
+        r'\b(?i:sector|plot|house no\.?|h\.?no\.?|flat|block|street|road|gali|lane|'
+        r'phase|village|tower|wing|floor|apartment|colony)\s*'
+        r'(?:no\.?\s*)?[-#]?\s*\d+[A-Za-z]?(?:\s*[/-]\s*\d+[A-Za-z]?)?',
+        re.UNICODE,
+    )
+
+    # Words that pass [A-Z][a-z]+ but are not personal names. Cities and
+    # states dominate the false positives, so the district catalogue is
+    # folded in at first use rather than duplicated here.
+    _NOT_NAMES = {
+        "delhi", "mumbai", "noida", "pune", "jaipur", "chennai", "kolkata",
+        "bangalore", "bengaluru", "hyderabad", "gurgaon", "gurugram", "lucknow",
+        "ahmedabad", "surat", "indore", "bhopal", "patna", "nagpur", "thane",
+        "sector", "india", "indian", "rupees", "lakh", "crore",
+        "based", "from", "writing", "worried", "scared", "very", "really",
+        "trying", "looking", "staying", "living", "working", "going",
+        "sorry", "please", "actually", "also", "still", "being",
+        "there", "here", "today", "yesterday", "tomorrow",
+    }
+    _place_names: set = set()
+
+    @classmethod
+    def _looks_like_name(cls, candidate: str) -> bool:
+        """Reject captures that are places or ordinary words. Without this,
+        "I am Delhi based" masked "Delhi" as a person."""
+        if not cls._place_names:
+            try:
+                from app.data.indian_districts import INDIAN_DISTRICTS_CATALOG
+                places = set()
+                for item in INDIAN_DISTRICTS_CATALOG:
+                    places.add(str(item.get("district", "")).strip().lower())
+                    places.add(str(item.get("state", "")).strip().lower())
+                cls._place_names = {p for p in places if p}
+            except Exception:
+                cls._place_names = {"__unavailable__"}
+        tokens = [t.lower() for t in candidate.split()]
+        if not tokens:
+            return False
+        blocked = cls._NOT_NAMES | cls._place_names
+        # Any blocked token disqualifies the whole capture: "Ramesh Delhi" is
+        # far more likely a name followed by a city than a two-word name.
+        return not any(t in blocked for t in tokens)
+
     # Intentionally not applied. A 9-18 digit sweep also eats cheque numbers,
     # case numbers and rupee amounts written without separators, which the
     # drafting agent needs verbatim to produce a usable notice.
@@ -50,7 +107,8 @@ class PIIRedactor:
         raw values found. The raw values are for in-process use only: put
         summarise() in anything that is stored, traced or returned to a client.
         """
-        redactions: Dict[str, list] = {"aadhaar": [], "pan": [], "phone": [], "email": [], "name": []}
+        redactions: Dict[str, list] = {"aadhaar": [], "pan": [], "phone": [], "email": [],
+                                       "name": [], "address": []}
         if not text:
             return text or "", redactions
 
@@ -68,6 +126,21 @@ class PIIRedactor:
             return match.group(0).replace(match.group(1), "[NAME_REDACTED]")
 
         cleaned = cls.NAME_PATTERN.sub(_mask_name, cleaned)
+
+        def _mask_weak_name(match):
+            candidate = match.group(1)
+            if not cls._looks_like_name(candidate):
+                return match.group(0)
+            redactions["name"].append(candidate)
+            return match.group(0).replace(candidate, "[NAME_REDACTED]")
+
+        cleaned = cls.WEAK_NAME_PATTERN.sub(_mask_weak_name, cleaned)
+
+        def _mask_address(match):
+            redactions["address"].append(match.group(0))
+            return "[ADDRESS_REDACTED]"
+
+        cleaned = cls.ADDRESS_PATTERN.sub(_mask_address, cleaned)
         return cleaned, redactions
 
     @classmethod

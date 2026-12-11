@@ -27,6 +27,18 @@ class OrchestratorAgent:
     TRACE_LOG: List[Dict[str, Any]] = []
     MAX_TRACES: int = 100
 
+    _CORRECTION_MARKERS = (
+        "actually", "correction", "i meant", "i mean", "sorry", "my mistake",
+        "not rs", "instead of", "should be", "amount was", "amount is",
+        "to be precise", "let me correct", "दरअसल", "सुधार", "गलती",
+    )
+
+    @classmethod
+    def _is_correction(cls, message: str) -> bool:
+        """True when the citizen is restating a figure rather than adding one."""
+        low = (message or "").lower()
+        return any(m in low for m in cls._CORRECTION_MARKERS)
+
     @staticmethod
     def _amount_value(text: Optional[str]) -> float:
         """Rough rupee value of an extracted amount, used only for comparison."""
@@ -131,9 +143,22 @@ class OrchestratorAgent:
         # Context Inheritance for Follow-Up Questions:
         existing_session = cls.ACTIVE_SESSIONS.get(case_id)
         if existing_session:
-            # Preserve existing specific case category if follow-up is an elaboration or general
-            if new_category == "general_civil" and existing_session.get("category"):
-                category = existing_session.get("category")
+            # Preserve the established category unless the new message makes a
+            # decisive case for a different one. A follow-up like "the builder
+            # replied by email refusing a refund" scores 1 for property_rera
+            # and 1 for consumer_dispute; dict order alone used to hand the tie
+            # to consumer_dispute and silently reclassify a RERA matter
+            # mid-conversation. A real switch still wins, because it has to
+            # score strictly higher than the matter already on file.
+            established = existing_session.get("category")
+            if established and new_category != established:
+                scores = IntakeAgent.category_scores(redacted_message)
+                if scores.get(new_category, 0) > scores.get(established, 0):
+                    category = new_category
+                else:
+                    category = established
+            elif new_category == "general_civil" and established:
+                category = established
             else:
                 category = new_category
             
@@ -143,10 +168,19 @@ class OrchestratorAgent:
                 # stamp paper, a court fee — which used to overwrite the amount
                 # in dispute and leave the notice demanding ₹100. Keep whichever
                 # figure is larger so the principal survives the conversation.
+                # Keep-the-larger protects the principal from an incidental sum
+                # (a stamp-paper fee overwriting the amount in dispute), but it
+                # also swallowed deliberate corrections: "actually the amount
+                # was Rs. 1,00,000" lost to the Rs. 3,50,000 it was correcting,
+                # and the notice went out carrying both figures. An explicit
+                # correction now wins whichever way the number moves.
                 "monetary_amount": (
                     new_facts.get("monetary_amount")
-                    if cls._amount_value(new_facts.get("monetary_amount"))
-                    > cls._amount_value(old_facts.get("monetary_amount"))
+                    if new_facts.get("monetary_amount") and (
+                        cls._is_correction(redacted_message)
+                        or cls._amount_value(new_facts.get("monetary_amount"))
+                        > cls._amount_value(old_facts.get("monetary_amount"))
+                    )
                     else (old_facts.get("monetary_amount") or new_facts.get("monetary_amount"))
                 ),
                 "dates_mentioned": list(set(old_facts.get("dates_mentioned", []) + new_facts.get("dates_mentioned", []))),

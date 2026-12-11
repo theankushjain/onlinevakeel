@@ -38,6 +38,22 @@ class ConversationalAgent:
         ans = None
         cls._note_engine("Deterministic Statutory Template")
 
+        # A plainly non-legal question gets a straight redirect rather than a
+        # fabricated case. This ran before any model call, so it costs nothing
+        # and cannot hallucinate.
+        from app.agents.intake_agent import IntakeAgent as _Intake
+        if _Intake.is_out_of_scope(user_query):
+            cls._note_engine("Scope Guard")
+            if (language or "").startswith("hi"):
+                return ("मैं ऑनलाइन वकील हूँ और केवल कानूनी मामलों में मदद कर सकता हूँ, "
+                        "जैसे चेक बाउंस, बिल्डर की देरी, उपभोक्ता शिकायत, वेतन या पुलिस से जुड़े मामले।\n\n"
+                        "Next step: अपनी कानूनी समस्या कुछ वाक्यों में बताएं - क्या हुआ, कब, और कितनी रकम या कौन सा शहर।")
+            return ("I am OnlineVakeel and I can only help with legal matters - cheque bounce, "
+                    "builder delays, consumer complaints, unpaid salary, police and court issues, "
+                    "and the like. I cannot answer general questions.\n\n"
+                    "Next step: describe your legal issue in a sentence or two - what happened, "
+                    "roughly when, and the amount or city involved.")
+
         # Check if query is in Hindi / Devanagari script
         is_hindi = (language or "").startswith("hi") or any('\u0900' <= char <= '\u097F' for char in user_query)
 
