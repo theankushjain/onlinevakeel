@@ -64,6 +64,12 @@ class OrchestratorAgent:
         # Step 1: Safety & DPDP Layer - Redact PII
         t_step = time.perf_counter()
         redacted_message, redactions = PIIRedactor.redact(user_message)
+        # Earlier turns go to the models too, so they need the same treatment.
+        # Redacting only user_message meant a number given in turn 1 was sent
+        # in clear on every turn after it.
+        history = PIIRedactor.redact_history(history)
+        safe_redactions = PIIRedactor.summarise(redactions)
+        redaction_count = PIIRedactor.count(redactions)
         spans.append({
             "step": "1. PII Redactor (DPDP)",
             "agent": "PIIRedactor",
@@ -71,9 +77,14 @@ class OrchestratorAgent:
             "start_ms": 0.0,
             "duration_ms": _ms(t_step),
             "status": "ok",
-            "detail": f"Masked {len(redactions)} PII item(s): {', '.join(redactions) if redactions else 'none detected'}",
+            "detail": (
+                f"Masked {redaction_count} PII item(s): "
+                + (", ".join(sorted(k for k, v in redactions.items() if v)) or "none detected")
+            ),
             "payload": {
-                "pii_items_masked": redactions,
+                # summarise(), not the raw dict: GET /api/traces is
+                # unauthenticated and was serving the identifiers back out.
+                "pii_items_masked": safe_redactions,
                 "redacted_input_sent_to_agents": redacted_message,
             },
         })
@@ -377,8 +388,8 @@ class OrchestratorAgent:
             "redacted_query": redacted_message[:220] + ("..." if len(redacted_message) > 220 else ""),
             "category": category,
             "urgency": triage_result.get("urgency", "routine"),
-            "pii_redacted_count": len(redactions),
-            "pii_types": redactions,
+            "pii_redacted_count": redaction_count,
+            "pii_types": safe_redactions,
             "citations_count": len(remedies),
             "citations": cited_titles,
             "verified": bool(verifier_result.get("all_citations_verified", False)),
@@ -408,7 +419,7 @@ class OrchestratorAgent:
             "case_id": case_id,
             "category": category,
             "category_label": category.replace('_', ' ').title(),
-            "pii_redacted": redactions,
+            "pii_redacted": safe_redactions,
             "urgency": triage_result,
             "facts_extracted": facts,
             "missing_fields": intake_result["missing_fields"],
