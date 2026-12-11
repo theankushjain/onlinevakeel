@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.safety.pii_redactor import PIIRedactor
 from app.safety.urgency_triage import UrgencyTriage
 
 
@@ -78,6 +79,84 @@ class UrgencyTriageTests(unittest.TestCase):
         result = UrgencyTriage.evaluate("My neighbour is threatening to kill me")
         self.assertTrue(result["requires_escalation"])
         self.assertTrue(any(h["number"] == "112" for h in result["helplines"]))
+
+
+class PIIRedactorTests(unittest.TestCase):
+    def test_plain_ten_digit_phone(self):
+        cleaned, found = PIIRedactor.redact("My number is 9876543210")
+        self.assertIn("[PHONE_REDACTED]", cleaned)
+        self.assertEqual(found["phone"], ["9876543210"])
+
+    def test_spaced_phone_with_country_code(self):
+        cleaned, found = PIIRedactor.redact("Call me on +91 98765 43210 tomorrow")
+        self.assertIn("[PHONE_REDACTED]", cleaned)
+        self.assertNotIn("98765", cleaned)
+        self.assertEqual(len(found["phone"]), 1)
+
+    def test_hyphenated_phone(self):
+        cleaned, _ = PIIRedactor.redact("Reach me at 98765-43210")
+        self.assertIn("[PHONE_REDACTED]", cleaned)
+        self.assertNotIn("43210", cleaned)
+
+    def test_country_code_phone_is_not_read_as_aadhaar(self):
+        """+91 plus ten digits is twelve digits, so Aadhaar used to claim it."""
+        cleaned, found = PIIRedactor.redact("My mobile is +919876543210")
+        self.assertIn("[PHONE_REDACTED]", cleaned)
+        self.assertEqual(found["aadhaar"], [])
+        self.assertNotIn("+[", cleaned)
+
+    def test_real_aadhaar_still_matches(self):
+        cleaned, found = PIIRedactor.redact("My Aadhaar is 2345 6789 0123")
+        self.assertIn("[AADHAAR_REDACTED]", cleaned)
+        self.assertEqual(len(found["aadhaar"]), 1)
+
+    def test_pan_and_email(self):
+        cleaned, found = PIIRedactor.redact("PAN ABCDE1234F, email a.b@example.com")
+        self.assertIn("[PAN_REDACTED]", cleaned)
+        self.assertIn("[EMAIL_REDACTED]", cleaned)
+        self.assertEqual(len(found["pan"]), 1)
+        self.assertEqual(len(found["email"]), 1)
+
+    def test_self_declared_name(self):
+        cleaned, found = PIIRedactor.redact("My name is Ramesh Gupta and my cheque bounced")
+        self.assertIn("[NAME_REDACTED]", cleaned)
+        self.assertEqual(found["name"], ["Ramesh Gupta"])
+
+    def test_name_rule_does_not_eat_ordinary_words(self):
+        cleaned, found = PIIRedactor.redact("myself very worried about the cheque case")
+        self.assertEqual(found["name"], [])
+        self.assertNotIn("[NAME_REDACTED]", cleaned)
+
+    def test_amounts_and_cheque_numbers_survive(self):
+        """The drafting agent needs these verbatim to produce a usable notice."""
+        text = "A cheque of Rs 350000 bounced, cheque number 004567"
+        cleaned, found = PIIRedactor.redact(text)
+        self.assertEqual(cleaned, text)
+        self.assertEqual(PIIRedactor.count(found), 0)
+
+    def test_history_is_masked_too(self):
+        history = [
+            {"sender": "user", "text": "My number is 9876543210 and my cheque bounced"},
+            {"sender": "agent", "text": "Send a notice within 30 days."},
+        ]
+        safe = PIIRedactor.redact_history(history)
+        self.assertNotIn("9876543210", safe[0]["text"])
+        self.assertIn("[PHONE_REDACTED]", safe[0]["text"])
+        self.assertEqual(safe[1]["text"], "Send a notice within 30 days.")
+        self.assertEqual(history[0]["text"], "My number is 9876543210 and my cheque bounced")
+
+    def test_count_is_items_not_categories(self):
+        """The trace reported len(dict) and so always said 'Masked 4'."""
+        _, found = PIIRedactor.redact("Ring 9876543210 or mail a.b@example.com")
+        self.assertEqual(PIIRedactor.count(found), 2)
+
+    def test_summary_carries_no_raw_values(self):
+        """GET /api/traces was serving the raw number back out."""
+        _, found = PIIRedactor.redact("My number is 9876543210, email a.b@example.com")
+        blob = repr(PIIRedactor.summarise(found))
+        self.assertNotIn("9876543210", blob)
+        self.assertNotIn("a.b@example.com", blob)
+        self.assertIn("[PHONE_REDACTED]", blob)
 
 
 if __name__ == "__main__":
