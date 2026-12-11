@@ -3,6 +3,7 @@ import os
 import httpx
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+from app.circuit_breaker import CircuitBreaker
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,48 @@ FALLBACK_LEGAL_CORPUS = [
         "penalties": "Full financial restitution to victim by commercial bank",
         "bailable_status": "High Court Division Bench",
         "compoundable_status": "Binding on trial courts & tribunals in jurisdiction"
+    },
+    {
+        # ADDED WITHOUT LAWYER REVIEW, at the user's instruction, to stop the
+        # guardrail reporting this real provision as unverified. Every field
+        # below needs confirming before this is relied on in production; the
+        # bailable/compoundable classification in particular varies by
+        # sub-section and is recorded here as unconfirmed rather than guessed.
+        "pending_legal_review": True,
+        "id": "11111111-0000-0000-0000-000000000014",
+        "act_code": "BNS_2023",
+        "act_name": "Bharatiya Nyaya Sanhita, 2023",
+        "chapter": "Chapter XVII",
+        "section_number": "316",
+        "section_title": "Criminal breach of trust",
+        "legal_text": (
+            "Whoever, being in any manner entrusted with property, or with any dominion over "
+            "property, dishonestly misappropriates or converts to his own use that property, or "
+            "dishonestly uses or disposes of that property in violation of the direction of law "
+            "prescribing the mode in which such trust is to be discharged, or of any legal contract, "
+            "express or implied, which he has made touching the discharge of such trust, or wilfully "
+            "suffers any other person so to do, commits criminal breach of trust. Sub-sections raise "
+            "the punishment where the accused is a carrier, a clerk or servant, or a public servant, "
+            "banker, merchant, factor, broker, attorney or agent."
+        ),
+        "plain_summary": (
+            "Money or goods handed over for a specific purpose and then misused or not returned. "
+            "This is the provision for a builder, agent, employer, partner or relative who was "
+            "entrusted with your funds or property and diverted them, as distinct from Section 318 "
+            "cheating, which covers being deceived into parting with the money in the first place. "
+            "Replaces Sections 405 and 406 of the Indian Penal Code, 1860."
+        ),
+        "limitation_period": (
+            "No limitation bar where the offence is punishable with imprisonment exceeding three "
+            "years; file promptly in any event, since delay weakens the evidence"
+        ),
+        "penalties": (
+            "Imprisonment up to 5 years, or fine, or both, in the ordinary case; higher where the "
+            "accused held the property as a carrier, clerk, servant, public servant, banker, "
+            "merchant or agent"
+        ),
+        "bailable_status": "Unconfirmed - varies by sub-section, pending legal review",
+        "compoundable_status": "Unconfirmed - pending legal review"
     }
 ]
 
@@ -462,6 +505,18 @@ FALLBACK_ADVOCATES = [
     }
 ]
 
+def _clamp_star(value, default: int = 5) -> int:
+    """A star rating is 1-5. Second line of defence behind the API model, so a
+    direct call into the store cannot skew an advocate's public average."""
+    try:
+        return max(1, min(5, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+EMBEDDING_BREAKER = CircuitBreaker("BGE embedding endpoint (vm02)")
+
+
 class DatabaseClient:
     def __init__(self):
         self.client = None
@@ -542,7 +597,7 @@ class DatabaseClient:
             "consult_fee": int(data.get("consult_fee", 1200)),
             "email": data.get("email", ""),
             "phone": data.get("phone", ""),
-            "password": data.get("password", ""),
+            "password_hash": data.get("password_hash", ""),
             "rating": 5.0,
             "reviews": 1,
             "verified": True,
@@ -559,9 +614,15 @@ class DatabaseClient:
         """
         if not settings.EMBEDDING_API_KEY:
             return None
+        # A 6s connect timeout on every request is how an unreachable VM02
+        # came to cost more than either model call. 1.5s is ample for a
+        # healthy BGE endpoint on the capstone network, and after two
+        # failures the breaker skips the call entirely for two minutes.
+        if not EMBEDDING_BREAKER.allow():
+            return None
         try:
             cert_path = settings.EMBEDDING_CA_CERT_PATH if os.path.exists(settings.EMBEDDING_CA_CERT_PATH) else True
-            with httpx.Client(verify=cert_path, timeout=6.0) as client:
+            with httpx.Client(verify=cert_path, timeout=1.5) as client:
                 res = client.post(
                     f"{settings.EMBEDDING_BASE_URL}/embeddings",
                     headers={"Authorization": f"Bearer {settings.EMBEDDING_API_KEY}"},
@@ -570,8 +631,11 @@ class DatabaseClient:
                 if res.status_code == 200:
                     data = res.json()
                     if "data" in data and len(data["data"]) > 0:
+                        EMBEDDING_BREAKER.record_success()
                         return data["data"][0]["embedding"]
+                EMBEDDING_BREAKER.record_failure()
         except Exception as e:
+            EMBEDDING_BREAKER.record_failure()
             logger.debug(f"BGE embedding call failed: {e}")
         return None
 
@@ -696,13 +760,13 @@ class DatabaseClient:
             "id": rev_id,
             "advocate_id": advocate_id,
             "client_name": review_data.get("client_name", "Verified Client"),
-            "rating": int(review_data.get("rating", 5)),
+            "rating": _clamp_star(review_data.get("rating", 5)),
             "review_text": review_data.get("review_text", ""),
             "payment_id": review_data.get("payment_id", f"PAY-OV-{uuid.uuid4().hex[:8].upper()}"),
             "booking_id": review_data.get("booking_id", ""),
-            "knowledge_rating": int(review_data.get("knowledge_rating", 5)),
-            "responsiveness_rating": int(review_data.get("responsiveness_rating", 5)),
-            "value_rating": int(review_data.get("value_rating", 5)),
+            "knowledge_rating": _clamp_star(review_data.get("knowledge_rating", 5)),
+            "responsiveness_rating": _clamp_star(review_data.get("responsiveness_rating", 5)),
+            "value_rating": _clamp_star(review_data.get("value_rating", 5)),
             "verified_paid": True,
             "created_at": "Just now"
         }

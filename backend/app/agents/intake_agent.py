@@ -104,6 +104,75 @@ class IntakeAgent:
                 for sc in item.get("sub_courts", []):
                     cls._SUBCOURT_MAP[sc.strip().lower()] = item
 
+    # Devanagari triggers per category. The urgency layer already carries its
+    # own Hindi vocabulary; without these a Hindi cheque query answered
+    # correctly but was filed as general_civil, so the case never reached the
+    # cheque-bounce remedies.
+    HINDI_CATEGORIES = {
+        "cheque_bounce": ["चेक", "चेक बाउंस", "बाउंस", "अनादर"],
+        "consumer_dispute": ["उपभोक्ता", "रिफंड", "वापसी", "खराब सामान", "दुकानदार"],
+        "property_rera": ["बिल्डर", "फ्लैट", "कब्जा", "मकान", "जमीन", "रेरा", "प्लॉट"],
+        "cyber_fraud": ["साइबर", "ठगी", "धोखाधड़ी", "ओटीपी", "फ्रॉड"],
+        "employment_labour": ["वेतन", "तनख्वाह", "नौकरी", "नियोक्ता", "सैलरी"],
+        "criminal_bail": ["जमानत", "पुलिस", "गिरफ्तार", "हिरासत", "एफआईआर", "प्राथमिकी"],
+        "rti_public": ["सूचना का अधिकार", "आरटीआई", "सरकारी"],
+    }
+
+    # \b does not fire next to Devanagari, because a matra is a combining mark
+    # and not a word character. The urgency layer hit the same wall.
+    _DEVA_L = r"(?<![\w\u0900-\u097F])"
+    _DEVA_R = r"(?![\w\u0900-\u097F])"
+
+    # Clearly non-legal asks. "What is the weather in Delhi today?" used to be
+    # filed as a civil matter and answered with an invented New Delhi case.
+    #
+    # These are deliberately whole-phrase interrogatives, not content nouns. An
+    # earlier version matched bare "movie", "song", "recipe" and "stock price",
+    # which turned away five real grievances out of nine in testing - "someone
+    # uploaded my song on YouTube without permission" and "my recipe was copied
+    # by a restaurant chain" are copyright matters, and the seven categories
+    # carry no keyword for intellectual property, so nothing rescued them.
+    # Keep this list to phrasings that cannot plausibly open a complaint.
+    OUT_OF_SCOPE_PATTERNS = (
+        r"\b(?:what|hows?|what's)\s+(?:is\s+)?(?:the\s+)?weather\b",
+        r"\bweather\s+(?:forecast|report|today|tomorrow)\b",
+        r"\bwhat\s+(?:is\s+)?the\s+temperature\b",
+        r"\b(?:cricket|match|football)\s+score\b",
+        r"\btell me a joke\b",
+        r"\bwhat\s+time\s+is\s+it\b",
+        r"\bwhat\s+(?:is\s+)?the\s+capital\s+of\b",
+        r"\bwho\s+is\s+the\s+(?:president|prime minister)\b",
+        r"\bmy\s+horoscope\b",
+        r"\bhow\s+(?:do i|to)\s+cook\b",
+        r"\bsing\s+(?:me\s+)?a\s+song\b",
+    )
+
+    @classmethod
+    def is_out_of_scope(cls, text: str) -> bool:
+        """True only when the message asks for something plainly non-legal AND
+        carries no legal signal at all."""
+        low = (text or "").lower()
+        if not any(re.search(p, low) for p in cls.OUT_OF_SCOPE_PATTERNS):
+            return False
+        return not any(v > 0 for v in cls.category_scores(text).values())
+
+    @classmethod
+    def category_scores(cls, text: str) -> Dict[str, int]:
+        """Per-category keyword scores, so callers can compare two readings
+        of the same conversation instead of only seeing the winner."""
+        text_lower = (text or "").lower()
+        scores: Dict[str, int] = {}
+        for cat, keywords in cls.CATEGORIES.items():
+            score = 0
+            for kw in keywords:
+                if re.search(rf"\b{re.escape(kw)}\b", text_lower):
+                    score += 2 if " " in kw else 1
+            for kw in cls.HINDI_CATEGORIES.get(cat, []):
+                if re.search(cls._DEVA_L + re.escape(kw) + cls._DEVA_R, text_lower):
+                    score += 2 if " " in kw else 1
+            scores[cat] = score
+        return scores
+
     @classmethod
     def classify_category(cls, text: str) -> str:
         text_lower = text.lower()
@@ -116,11 +185,7 @@ class IntakeAgent:
 
         best_cat = "general_civil"
         best_score = 0
-        for cat, keywords in cls.CATEGORIES.items():
-            score = 0
-            for kw in keywords:
-                if re.search(rf"\b{re.escape(kw)}\b", text_lower):
-                    score += 2 if " " in kw else 1
+        for cat, score in cls.category_scores(text).items():
             if score > best_score:
                 best_score = score
                 best_cat = cat

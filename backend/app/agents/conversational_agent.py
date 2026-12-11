@@ -1,12 +1,19 @@
 import logging
+import threading
 import os
 import re
 import time
 import httpx
 from typing import Dict, Any, List, Optional
+from app.circuit_breaker import CircuitBreaker
 from app.config import settings
+from app.agents.intake_agent import IntakeAgent
 
 logger = logging.getLogger(__name__)
+
+QWEN_BREAKER = CircuitBreaker("Qwen3-8B endpoint (vm07)", cooldown_s=180.0)
+QWEN_FALLBACK_BREAKER = CircuitBreaker("Qwen fallback endpoint", cooldown_s=180.0)
+
 
 class ConversationalAgent:
     """
@@ -30,14 +37,34 @@ class ConversationalAgent:
         history: Optional[List[Dict[str, Any]]] = None
     ) -> str:
         ans = None
+        cls._note_engine("Deterministic Statutory Template")
+
+        # A plainly non-legal question gets a straight redirect rather than a
+        # fabricated case. This ran before any model call, so it costs nothing
+        # and cannot hallucinate.
+        if IntakeAgent.is_out_of_scope(user_query):
+            cls._note_engine("Scope Guard")
+            if (language or "").startswith("hi"):
+                return ("मैं ऑनलाइन वकील हूँ और केवल कानूनी मामलों में मदद कर सकता हूँ, "
+                        "जैसे चेक बाउंस, बिल्डर की देरी, उपभोक्ता शिकायत, वेतन या पुलिस से जुड़े मामले।\n\n"
+                        "Next step: अपनी कानूनी समस्या कुछ वाक्यों में बताएं - क्या हुआ, कब, और कितनी रकम या कौन सा शहर।")
+            return ("I am OnlineVakeel and I can only help with legal matters - cheque bounce, "
+                    "builder delays, consumer complaints, unpaid salary, police and court issues, "
+                    "and the like. I cannot answer general questions.\n\n"
+                    "Next step: describe your legal issue in a sentence or two - what happened, "
+                    "roughly when, and the amount or city involved.")
 
         # Check if query is in Hindi / Devanagari script
         is_hindi = (language or "").startswith("hi") or any('\u0900' <= char <= '\u097F' for char in user_query)
 
-        # 1. If Hindi query, prioritize Qwen3-8B for nuanced vernacular reasoning
+        # 1. If Hindi query, prioritize the self-hosted Qwen3-8B for nuanced
+        #    vernacular reasoning. VM07 only: a hosted stand-in does not earn
+        #    first place ahead of Gemini, which measured both faster and
+        #    materially more accurate on Indian statute in Hindi.
         if is_hindi and settings.QWEN_API_KEY:
             try:
-                ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
+                ans = cls._call_qwen_api(user_query, category, facts, remedies, triage,
+                                         language, history, allow_fallback=False)
             except Exception as e:
                 logger.debug(f"Qwen Hindi call failed: {e}")
 
@@ -50,8 +77,11 @@ class ConversationalAgent:
             except Exception as e:
                 logger.warning(f"Gemini API call failed, attempting Qwen fallback: {e}")
 
-        # 3. Resilient Secondary Fallback: Qwen3-8B (vLLM VM07)
-        if not ans and settings.QWEN_API_KEY:
+        # 3. Last resort before the templates: VM07, then the hosted stand-in.
+        #    This is the tier that keeps real answers coming when Gemini is
+        #    rate-limited (its free tier has a daily request cap), which beats
+        #    dropping the citizen to a canned template.
+        if not ans and (settings.QWEN_API_KEY or settings.QWEN_FALLBACK_API_KEY):
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
             except Exception as e:
@@ -231,11 +261,15 @@ Language Preference: {language}
             ],
             "generationConfig": {
                 "temperature": 0.3,
-                # Thinking tokens are drawn from maxOutputTokens, so this ceiling
-                # has to leave room for both. Dropping it to 400 while keeping a
-                # 256-token budget starves the answer down to a dozen words.
+                # Thinking tokens are drawn from maxOutputTokens, and the
+                # budget is only a hint: with 128 the model regularly thought
+                # past it, hit the ceiling and the answer was discarded as
+                # truncated, so the citizen got the template instead. These
+                # answers are short and formulaic, so thinking is switched off
+                # rather than rationed. Models that reject thinkingConfig
+                # return 400 and the standard payload below is used.
                 "maxOutputTokens": 900,
-                "thinkingConfig": {"thinkingBudget": 128}
+                "thinkingConfig": {"thinkingBudget": 0}
             }
         }
 
@@ -275,8 +309,13 @@ Language Preference: {language}
                                 logger.warning(
                                     f"Gemini {model_name} hit the output cap; discarding the partial answer."
                                 )
-                                break
+                                # Try this model once more without the thinking
+                                # config before giving up on it. Breaking out
+                                # here abandoned a working model over one
+                                # truncated reply.
+                                continue
                             if text and len(text.strip()) > 30:
+                                cls._note_engine(f"Google {model_name}")
                                 return text.strip()
                         elif resp.status_code == 400 and payload == payload_with_budget:
                             # Model might not support thinkingConfig, try standard payload
@@ -298,13 +337,20 @@ Language Preference: {language}
         remedies: List[Dict[str, Any]],
         triage: Dict[str, Any],
         language: str,
-        history: Optional[List[Dict[str, Any]]] = None
+        history: Optional[List[Dict[str, Any]]] = None,
+        allow_fallback: bool = True
     ) -> Optional[str]:
         """
         Executes inference via the Capstone Qwen3-8B model (IIT KGP cluster).
         Enforces token caps (max 600) and SSL CA certificate verification.
+
+        allow_fallback=False restricts the call to VM07, the model this project
+        actually self-hosts. The hosted stand-in is measurably weaker on Indian
+        statute (it cited BNS 32 for criminal intimidation when the retrieved
+        provision said 351, and invented a RERA complaint URL), so it is only
+        worth reaching for once the better engines are exhausted.
         """
-        if not settings.QWEN_API_KEY:
+        if not settings.QWEN_API_KEY and not (allow_fallback and settings.QWEN_FALLBACK_API_KEY):
             return None
 
         system_instruction = (
@@ -344,39 +390,85 @@ Language Preference: {language}
 
         messages.append({"role": "user", "content": user_content})
 
-        try:
-            cert_path = settings.QWEN_CA_CERT_PATH if os.path.exists(settings.QWEN_CA_CERT_PATH) else True
-            with httpx.Client(verify=cert_path, timeout=35.0) as client:
-                res = client.post(
-                    f"{settings.QWEN_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {settings.QWEN_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json={
-                        "model": settings.QWEN_MODEL,
-                        "messages": messages,
-                        # 400 was being hit mid-sentence (finish_reason="length"),
-                        # so answers arrived truncated. With the length rule above
-                        # the model now stops on its own well inside this ceiling.
-                        "max_tokens": 320,
-                        "temperature": 0.35
-                    }
-                )
-                if res.status_code == 200:
-                    data = res.json()
-                    choices = data.get("choices", [])
-                    if choices and len(choices) > 0:
-                        content = choices[0].get("message", {}).get("content", "").strip()
-                        if content:
-                            logger.info("Qwen3-8B successfully synthesized citizen legal counsel response.")
-                            return content
-                elif res.status_code == 429:
-                    logger.warning("Qwen3-8B busy (active request limit 1). Falling back to secondary engine.")
-                else:
-                    logger.warning(f"Qwen API returned HTTP {res.status_code}: {res.text[:120]}")
-        except Exception as e:
-            logger.warning(f"Qwen API call encountered error (falling back to secondary): {e}")
+        # The self-hosted VM is primary. The OpenAI-compatible fallback is
+        # tried only when the VM cannot be reached, so the Track B claim
+        # still holds and a Hindi consultation keeps getting a Qwen answer
+        # while VM07 is down. Both are plain /chat/completions endpoints.
+        # Each endpoint carries its own TLS trust. VM07 is verified against the
+        # capstone private CA; a public fallback host must use the system trust
+        # store instead, or every call dies with CERTIFICATE_VERIFY_FAILED.
+        vm_cert = (settings.QWEN_CA_CERT_PATH
+                   if os.path.exists(settings.QWEN_CA_CERT_PATH) else True)
+        endpoints = []
+        if settings.QWEN_API_KEY:
+            endpoints.append((
+                "vm07", settings.QWEN_BASE_URL, settings.QWEN_MODEL,
+                settings.QWEN_API_KEY, QWEN_BREAKER, vm_cert,
+            ))
+        if allow_fallback and settings.QWEN_FALLBACK_API_KEY:
+            endpoints.append((
+                "fallback", settings.QWEN_FALLBACK_BASE_URL, settings.QWEN_FALLBACK_MODEL,
+                settings.QWEN_FALLBACK_API_KEY, QWEN_FALLBACK_BREAKER, True,
+            ))
+
+        for label, base_url, model, api_key, breaker, cert_path in endpoints:
+            # 35s was the whole budget for a Hindi consultation when VM07 is
+            # unreachable: the citizen waited out the timeout before Gemini
+            # even started. 8s covers a healthy reply, and after two failures
+            # the breaker skips the endpoint for three minutes.
+            if not breaker.allow():
+                continue
+            try:
+                body = {
+                    "model": model,
+                    "messages": messages,
+                    # 400 was being hit mid-sentence (finish_reason="length"),
+                    # so answers arrived truncated. With the length rule above
+                    # the model stops well inside this ceiling.
+                    "max_tokens": 320,
+                    "temperature": 0.35,
+                }
+                if label == "fallback":
+                    # Qwen3 is a reasoning model and its thinking tokens come
+                    # out of max_tokens: measured 177 of 320 spent before a
+                    # word of the answer, finish_reason "length", reply cut
+                    # mid-sentence. Disabling reasoning returns the budget to
+                    # the answer. Sent only here; the vLLM on VM07 does not
+                    # accept this field.
+                    body["reasoning"] = {"enabled": False}
+                with httpx.Client(verify=cert_path, timeout=8.0) as client:
+                    res = client.post(
+                        f"{base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json"
+                        },
+                        json=body,
+                    )
+                    if res.status_code == 200:
+                        data = res.json()
+                        choices = data.get("choices", [])
+                        if choices and len(choices) > 0:
+                            content = choices[0].get("message", {}).get("content", "").strip()
+                            if content:
+                                breaker.record_success()
+                                cls._note_engine(
+                                    f"{model} (vm07-ca.crt)" if label == "vm07"
+                                    else f"{model} (fallback endpoint)"
+                                )
+                                logger.info("Qwen (%s) synthesized the citizen response.", label)
+                                return content
+                    elif res.status_code == 429:
+                        # Busy is not down: the single-slot vLLM returns this
+                        # under load, and tripping the breaker on it would take
+                        # a healthy endpoint out of service for three minutes.
+                        logger.warning("Qwen (%s) busy; trying the next engine.", label)
+                    else:
+                        breaker.record_failure()
+                        logger.warning(f"Qwen ({label}) returned HTTP {res.status_code}: {res.text[:120]}")
+            except Exception as e:
+                breaker.record_failure()
+                logger.warning(f"Qwen ({label}) call failed, trying the next engine: {e}")
 
         return None
 
@@ -431,6 +523,20 @@ Language Preference: {language}
             "🚨 **If anyone is in immediate danger, call 112 now.** "
             "Free legal aid: NALSA **15100** · Women **1091** · Cyber fraud **1930**."
         )
+
+    # Which engine actually produced the last answer on this thread. The trace
+    # used to hard-code "Qwen/Qwen3-8B" on this span, so an answer written by
+    # Gemini - every English answer, and every answer at all while VM07 is
+    # unreachable - was shown to the panel as a Qwen answer.
+    _engine_local = threading.local()
+
+    @classmethod
+    def _note_engine(cls, name: str) -> None:
+        cls._engine_local.name = name
+
+    @classmethod
+    def last_engine(cls) -> str:
+        return getattr(cls._engine_local, "name", "Deterministic Statutory Template")
 
     @classmethod
     def _generate_layman_explanation(

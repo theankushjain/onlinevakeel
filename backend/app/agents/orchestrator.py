@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional
+from app.security import public_advocate
 from app.safety.pii_redactor import PIIRedactor
 from app.safety.urgency_triage import UrgencyTriage
 from app.agents.intake_agent import IntakeAgent
@@ -25,6 +26,18 @@ class OrchestratorAgent:
     # Demo-only in-memory ring buffer of real query execution traces
     TRACE_LOG: List[Dict[str, Any]] = []
     MAX_TRACES: int = 100
+
+    _CORRECTION_MARKERS = (
+        "actually", "correction", "i meant", "i mean", "sorry", "my mistake",
+        "not rs", "instead of", "should be", "amount was", "amount is",
+        "to be precise", "let me correct", "दरअसल", "सुधार", "गलती",
+    )
+
+    @classmethod
+    def _is_correction(cls, message: str) -> bool:
+        """True when the citizen is restating a figure rather than adding one."""
+        low = (message or "").lower()
+        return any(m in low for m in cls._CORRECTION_MARKERS)
 
     @staticmethod
     def _amount_value(text: Optional[str]) -> float:
@@ -64,6 +77,12 @@ class OrchestratorAgent:
         # Step 1: Safety & DPDP Layer - Redact PII
         t_step = time.perf_counter()
         redacted_message, redactions = PIIRedactor.redact(user_message)
+        # Earlier turns go to the models too, so they need the same treatment.
+        # Redacting only user_message meant a number given in turn 1 was sent
+        # in clear on every turn after it.
+        history = PIIRedactor.redact_history(history)
+        safe_redactions = PIIRedactor.summarise(redactions)
+        redaction_count = PIIRedactor.count(redactions)
         spans.append({
             "step": "1. PII Redactor (DPDP)",
             "agent": "PIIRedactor",
@@ -71,9 +90,14 @@ class OrchestratorAgent:
             "start_ms": 0.0,
             "duration_ms": _ms(t_step),
             "status": "ok",
-            "detail": f"Masked {len(redactions)} PII item(s): {', '.join(redactions) if redactions else 'none detected'}",
+            "detail": (
+                f"Masked {redaction_count} PII item(s): "
+                + (", ".join(sorted(k for k, v in redactions.items() if v)) or "none detected")
+            ),
             "payload": {
-                "pii_items_masked": redactions,
+                # summarise(), not the raw dict: GET /api/traces is
+                # unauthenticated and was serving the identifiers back out.
+                "pii_items_masked": safe_redactions,
                 "redacted_input_sent_to_agents": redacted_message,
             },
         })
@@ -119,9 +143,22 @@ class OrchestratorAgent:
         # Context Inheritance for Follow-Up Questions:
         existing_session = cls.ACTIVE_SESSIONS.get(case_id)
         if existing_session:
-            # Preserve existing specific case category if follow-up is an elaboration or general
-            if new_category == "general_civil" and existing_session.get("category"):
-                category = existing_session.get("category")
+            # Preserve the established category unless the new message makes a
+            # decisive case for a different one. A follow-up like "the builder
+            # replied by email refusing a refund" scores 1 for property_rera
+            # and 1 for consumer_dispute; dict order alone used to hand the tie
+            # to consumer_dispute and silently reclassify a RERA matter
+            # mid-conversation. A real switch still wins, because it has to
+            # score strictly higher than the matter already on file.
+            established = existing_session.get("category")
+            if established and new_category != established:
+                scores = IntakeAgent.category_scores(redacted_message)
+                if scores.get(new_category, 0) > scores.get(established, 0):
+                    category = new_category
+                else:
+                    category = established
+            elif new_category == "general_civil" and established:
+                category = established
             else:
                 category = new_category
             
@@ -131,10 +168,19 @@ class OrchestratorAgent:
                 # stamp paper, a court fee — which used to overwrite the amount
                 # in dispute and leave the notice demanding ₹100. Keep whichever
                 # figure is larger so the principal survives the conversation.
+                # Keep-the-larger protects the principal from an incidental sum
+                # (a stamp-paper fee overwriting the amount in dispute), but it
+                # also swallowed deliberate corrections: "actually the amount
+                # was Rs. 1,00,000" lost to the Rs. 3,50,000 it was correcting,
+                # and the notice went out carrying both figures. An explicit
+                # correction now wins whichever way the number moves.
                 "monetary_amount": (
                     new_facts.get("monetary_amount")
-                    if cls._amount_value(new_facts.get("monetary_amount"))
-                    > cls._amount_value(old_facts.get("monetary_amount"))
+                    if new_facts.get("monetary_amount") and (
+                        cls._is_correction(redacted_message)
+                        or cls._amount_value(new_facts.get("monetary_amount"))
+                        > cls._amount_value(old_facts.get("monetary_amount"))
+                    )
                     else (old_facts.get("monetary_amount") or new_facts.get("monetary_amount"))
                 ),
                 "dates_mentioned": list(set(old_facts.get("dates_mentioned", []) + new_facts.get("dates_mentioned", []))),
@@ -218,7 +264,9 @@ class OrchestratorAgent:
                 history=history,
                 remedies=remedies
             )
-            return res, off, _ms(t0)
+            # last_engine() is thread-local and these run on a pool, so read it
+            # here on the worker thread rather than in the span below.
+            return res, off, _ms(t0), DraftingAgent.last_engine()
 
         def _timed_guidance():
             t0 = time.perf_counter()
@@ -232,7 +280,7 @@ class OrchestratorAgent:
                 language=language,
                 history=history
             )
-            return res, off, _ms(t0)
+            return res, off, _ms(t0), ConversationalAgent.last_engine()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             draft_future = pool.submit(_timed_draft)
@@ -255,13 +303,15 @@ class OrchestratorAgent:
                 district_court=district_court
             )
             handoff_ms = _ms(t_handoff)
+            # No credential field travels out with a matched advocate either.
+            matched_advocates = [public_advocate(a) for a in matched_advocates]
             exact_location_matches = [a for a in matched_advocates if a.get("is_location_match")]
             location_matched_count = len(exact_location_matches) if exact_location_matches else (1 if (city or district_court) else len(matched_advocates))
 
             # Step 6 result: the synchronized legal notice draft
-            draft_result, draft_off, draft_ms = draft_future.result()
+            draft_result, draft_off, draft_ms, draft_engine = draft_future.result()
             # Step 8 result: the plain-language reply
-            guidance_text, guidance_off, guidance_ms = guidance_future.result()
+            guidance_text, guidance_off, guidance_ms, guidance_engine = guidance_future.result()
 
         # Hallucination Firewall: if the user asked to cite a non-existent statute/section,
         # prepend an explicit refusal and ensure no unrelated fallback precedent,
@@ -323,7 +373,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "6. Live Notice Drafter",
             "agent": "DraftingAgent",
-            "model_or_tool": "Qwen/Qwen3-8B (vm07-ca.crt) / Template",
+            "model_or_tool": draft_engine,
             "start_ms": draft_off,
             "duration_ms": draft_ms,
             "status": "ok",
@@ -357,7 +407,7 @@ class OrchestratorAgent:
         spans.append({
             "step": "8. Conversational Guidance",
             "agent": "ConversationalAgent",
-            "model_or_tool": "Qwen/Qwen3-8B (vm07-ca.crt)",
+            "model_or_tool": guidance_engine,
             "start_ms": guidance_off,
             "duration_ms": guidance_ms,
             "status": "ok",
@@ -377,8 +427,8 @@ class OrchestratorAgent:
             "redacted_query": redacted_message[:220] + ("..." if len(redacted_message) > 220 else ""),
             "category": category,
             "urgency": triage_result.get("urgency", "routine"),
-            "pii_redacted_count": len(redactions),
-            "pii_types": redactions,
+            "pii_redacted_count": redaction_count,
+            "pii_types": safe_redactions,
             "citations_count": len(remedies),
             "citations": cited_titles,
             "verified": bool(verifier_result.get("all_citations_verified", False)),
@@ -408,7 +458,7 @@ class OrchestratorAgent:
             "case_id": case_id,
             "category": category,
             "category_label": category.replace('_', ' ').title(),
-            "pii_redacted": redactions,
+            "pii_redacted": safe_redactions,
             "urgency": triage_result,
             "facts_extracted": facts,
             "missing_fields": intake_result["missing_fields"],
