@@ -41,10 +41,14 @@ class ConversationalAgent:
         # Check if query is in Hindi / Devanagari script
         is_hindi = (language or "").startswith("hi") or any('\u0900' <= char <= '\u097F' for char in user_query)
 
-        # 1. If Hindi query, prioritize Qwen3-8B for nuanced vernacular reasoning
+        # 1. If Hindi query, prioritize the self-hosted Qwen3-8B for nuanced
+        #    vernacular reasoning. VM07 only: a hosted stand-in does not earn
+        #    first place ahead of Gemini, which measured both faster and
+        #    materially more accurate on Indian statute in Hindi.
         if is_hindi and settings.QWEN_API_KEY:
             try:
-                ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
+                ans = cls._call_qwen_api(user_query, category, facts, remedies, triage,
+                                         language, history, allow_fallback=False)
             except Exception as e:
                 logger.debug(f"Qwen Hindi call failed: {e}")
 
@@ -57,8 +61,11 @@ class ConversationalAgent:
             except Exception as e:
                 logger.warning(f"Gemini API call failed, attempting Qwen fallback: {e}")
 
-        # 3. Resilient Secondary Fallback: Qwen3-8B (vLLM VM07)
-        if not ans and settings.QWEN_API_KEY:
+        # 3. Last resort before the templates: VM07, then the hosted stand-in.
+        #    This is the tier that keeps real answers coming when Gemini is
+        #    rate-limited (its free tier has a daily request cap), which beats
+        #    dropping the citizen to a canned template.
+        if not ans and (settings.QWEN_API_KEY or settings.QWEN_FALLBACK_API_KEY):
             try:
                 ans = cls._call_qwen_api(user_query, category, facts, remedies, triage, language, history)
             except Exception as e:
@@ -314,13 +321,20 @@ Language Preference: {language}
         remedies: List[Dict[str, Any]],
         triage: Dict[str, Any],
         language: str,
-        history: Optional[List[Dict[str, Any]]] = None
+        history: Optional[List[Dict[str, Any]]] = None,
+        allow_fallback: bool = True
     ) -> Optional[str]:
         """
         Executes inference via the Capstone Qwen3-8B model (IIT KGP cluster).
         Enforces token caps (max 600) and SSL CA certificate verification.
+
+        allow_fallback=False restricts the call to VM07, the model this project
+        actually self-hosts. The hosted stand-in is measurably weaker on Indian
+        statute (it cited BNS 32 for criminal intimidation when the retrieved
+        provision said 351, and invented a RERA complaint URL), so it is only
+        worth reaching for once the better engines are exhausted.
         """
-        if not (settings.QWEN_API_KEY or settings.QWEN_FALLBACK_API_KEY):
+        if not settings.QWEN_API_KEY and not (allow_fallback and settings.QWEN_FALLBACK_API_KEY):
             return None
 
         system_instruction = (
@@ -375,7 +389,7 @@ Language Preference: {language}
                 "vm07", settings.QWEN_BASE_URL, settings.QWEN_MODEL,
                 settings.QWEN_API_KEY, QWEN_BREAKER, vm_cert,
             ))
-        if settings.QWEN_FALLBACK_API_KEY:
+        if allow_fallback and settings.QWEN_FALLBACK_API_KEY:
             endpoints.append((
                 "fallback", settings.QWEN_FALLBACK_BASE_URL, settings.QWEN_FALLBACK_MODEL,
                 settings.QWEN_FALLBACK_API_KEY, QWEN_FALLBACK_BREAKER, True,
@@ -389,6 +403,23 @@ Language Preference: {language}
             if not breaker.allow():
                 continue
             try:
+                body = {
+                    "model": model,
+                    "messages": messages,
+                    # 400 was being hit mid-sentence (finish_reason="length"),
+                    # so answers arrived truncated. With the length rule above
+                    # the model stops well inside this ceiling.
+                    "max_tokens": 320,
+                    "temperature": 0.35,
+                }
+                if label == "fallback":
+                    # Qwen3 is a reasoning model and its thinking tokens come
+                    # out of max_tokens: measured 177 of 320 spent before a
+                    # word of the answer, finish_reason "length", reply cut
+                    # mid-sentence. Disabling reasoning returns the budget to
+                    # the answer. Sent only here; the vLLM on VM07 does not
+                    # accept this field.
+                    body["reasoning"] = {"enabled": False}
                 with httpx.Client(verify=cert_path, timeout=8.0) as client:
                     res = client.post(
                         f"{base_url}/chat/completions",
@@ -396,15 +427,7 @@ Language Preference: {language}
                             "Authorization": f"Bearer {api_key}",
                             "Content-Type": "application/json"
                         },
-                        json={
-                            "model": model,
-                        "messages": messages,
-                            # 400 was being hit mid-sentence (finish_reason="length"),
-                            # so answers arrived truncated. With the length rule
-                            # above the model stops well inside this ceiling.
-                            "max_tokens": 320,
-                            "temperature": 0.35
-                        }
+                        json=body,
                     )
                     if res.status_code == 200:
                         data = res.json()
